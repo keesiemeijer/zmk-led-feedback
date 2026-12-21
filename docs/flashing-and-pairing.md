@@ -16,7 +16,7 @@ Use these instructions for pairing for the first time, or to reset the [pairing 
 
 1. Flash a [`settings_reset`](settings-reset.md) to every device that participates in the setup (including the dongle). This will clear all saved settings on the micro controllers.
 2. Flash the firmware for the left and right halves of the keyboard first. After flashing, power the devices off. Flash the firmware for the dongle last.
-3. Power on the dongle (by connecting to usb). You probably see red leds blinking, warning you the keyboard halves are not connected yet. Then pair the keyboard halves to the dongle one at a time, in the order you want them assigned to a [pairing slot](#pairing-slots). Wait for each peripheral to connect before powering on the next.
+3. Power on the dongle (by connecting to USB). If connection warnings are enabled, red LEDs may blink while required halves are missing. Then pair the keyboard halves to the dongle one at a time, in the order you want them assigned to a [pairing slot](#pairing-slots). Wait for each peripheral to connect before powering on the next.
 
 ## Updating firmware after pairing
 
@@ -36,10 +36,12 @@ The dongle remembers the [peripheral pairings and their slots](#pairing-slots) a
 When a peripheral first pairs with the dongle, it is assigned a pairing slot. The dongle keeps
 that assignment when the dongle, or any of the peripherals, disconnects and reconnects.
 
-Connection feedback uses these slot numbers (also known as [device numbers](peripheral-numbering.md#device-numbers-and-pairing-slots)) to identify a missing peripheral, and
-battery feedback uses them to select which peripheral's battery to display.
+Connection feedback identifies missing peripherals by [device number](peripheral-numbering.md#device-numbers-and-pairing-slots),
+and battery feedback uses device numbers to select a peripheral. By default these match pairing slots.
 
-You can see the pairing slot by powering off a keyboard half. With enough LEDs, [connection feedback](connection-feedback.md#connection-warnings) will show a warning by blinking red leds. The number of blinking LEDs match the missing peripheral's device number (pairing slot).
+If connection warnings are enabled, you can identify a missing required half while feedback is
+awake by powering it off. With enough LEDs, [connection feedback](connection-feedback.md#connection-warnings)
+blinks red LEDs matching its mapped device number, which can differ from its pairing slot.
 
 ## Connecting the dongle to your computer
 

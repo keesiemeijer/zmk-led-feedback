@@ -12,7 +12,7 @@ battery of its own, so only peripheral batteries are displayed.
 | `CONFIG_ZMK_LED_FEEDBACK_BATTERY_COLORS`         | `"00FF00,FFFF00,FF0000,0000FF"` | Battery colors in order: high, medium, low, no reading.             |
 | `CONFIG_ZMK_LED_FEEDBACK_BATTERY_WARNING_LEVEL`  | `0`                             | `0` No low battery warnings; `2-100` warnings below this threshold. |
 | `CONFIG_ZMK_LED_FEEDBACK_BATTERY_WARNING_BLINKS` | `5`                             | Battery warning blinks (`1-10`)                                     |
-| `CONFIG_ZMK_LED_FEEDBACK_BATTERY_DURATION_MS`    | `1000`                          | How long battery dislpay stays lit (after a layer change).          |
+| `CONFIG_ZMK_LED_FEEDBACK_BATTERY_DURATION_MS`    | `1000`                          | How long each requested battery level stays lit.                    |
 
 ### Keycodes
 
@@ -69,11 +69,20 @@ for strips with 1 to 10 LEDs.
 
 ## Low-battery warnings
 
-Low battery warnings are only displayed during the first 20 seconds after booting the dongle. See [warning behavior](../README.md#warning-behavior)
+After the enabled connection-warning condition has been clear for one second, the module checks
+the latest available readings once. If a required peripheral is low, it shows the full warning.
+Readings that are unavailable or zero at that check do not trigger a later retry. See
+[warning behavior](../README.md#warning-behavior).
+
+If connection warnings are disabled or no peripherals are required, the condition is clear from
+initialization. A renewed connection warning restarts the one-second wait. Sleep or display off
+before the check cancels the wait; a fresh interval starts when feedback can be shown again.
+The interval continues during a transient layer indication, but the check waits until it ends.
 
 Set a battery warning threshold in the zmk-config [`.conf`](dongle-setup.md#dongle-configuration-file) file for the dongle. Use `0` for no warnings or a value between `2` and `100` for the warning threshold.
 
-This example triggers a battery warning when any peripheral battery drops below 15%. Set it to `0` (default) to disable warnings.
+This example triggers a warning if a required peripheral is below 15% at the one-time check.
+Set it to `0` (default) to disable warnings.
 
 ```ini
 CONFIG_ZMK_LED_FEEDBACK_BATTERY_WARNING_LEVEL=15
@@ -81,9 +90,13 @@ CONFIG_ZMK_LED_FEEDBACK_BATTERY_WARNING_LEVEL=15
 
 The warning blinks red then yellow. At most four LEDs blink, regardless of strip length. The warnings don’t display the device number (as connection warnings do). Press the [battery feedback keys](#keycodes) for each device to find which one needs charging.
 
-If a [connection warning](connection-feedback.md#connection-warnings) interrupts a battery warning (because it has priority), the full battery warning restarts when the connection warning ends
+A new [connection warning](connection-feedback.md#connection-warnings) waits until a started
+battery warning finishes. A transient layer change can interrupt it; the interrupted phase then
+resumes for its full duration.
 
-While a warning is active, layer feedback and on-demand battery displays are suppressed. Turning the display off cancels any battery-warning. See [display-off behavior](display.md#display-off).
+While a warning is active, on-demand layer and battery displays are suppressed. Turning the display
+off cancels a started battery warning. See [display-off behavior](display.md#display-off).
+If the inactivity timer expires during the warning, it finishes before feedback sleeps.
 
 ### Required peripherals
 
@@ -92,8 +105,6 @@ Only required peripherals are used for battery (and connection) warnings. All pa
 ### Battery warning blinks
 
 The default battery warning is 5 warning blinks long with a short pause between them. Set a different amount in the zmk-config [`.conf`](dongle-setup.md#dongle-configuration-file) file for the dongle.
-
-Example setting the battery warnings to 10 blinks long:
 
 For example, set the warning to 10 cycles:
 

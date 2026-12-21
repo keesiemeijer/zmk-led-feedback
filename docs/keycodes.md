@@ -26,15 +26,17 @@ Keycodes used by the `behavior-led-feedback` behavior. (See above)
 
 | Binding        | Action                                                                   |
 | -------------- | ------------------------------------------------------------------------ |
-| `LF_BRI_INC`   | Increase brightness by one step. Shows a preview by turning all LEDs on. |
-| `LF_BRI_DEC`   | Decrease brightness by one step. Shows a preview by turning all LEDs on. |
+| `LF_BRI_INC`   | Increase brightness by one step and turn the display on.                |
+| `LF_BRI_DEC`   | Decrease brightness by one step and turn the display on.                |
 | `LF_TOG`       | Toggle the LED display on or off.                                        |
 | `LF_ON`        | Turn the LED display on                                                  |
 | `LF_OFF`       | Turn the LED display off.                                                |
 | `LF_LAYER`     | Show the current layer briefly.                                          |
 | `LF_LAYER_TOG` | Toggle continuous layer indication                                       |
 
-Layer feedback is suppressed when the display is turned of, or if warnings are displayed. See [display off behavior](display.md#display-off).
+Brightness keys normally show a preview, but not during warnings. On-demand and continuous
+layer feedback are suppressed during warnings; transient layer changes take priority.
+`LF_LAYER_TOG` still changes the continuous-layer setting. See [display behavior](display.md).
 
 #### Keymap
 
@@ -77,7 +79,8 @@ Use `&led_bat <device number>` to display a peripheral's battery:
 
 Device numbers follow [pairing order](peripheral-numbering.md#device-numbers-and-pairing-slots) unless changed with [`CONFIG_ZMK_LED_FEEDBACK_SLOT_ORDER`](peripheral-numbering.md#changing-the-pairing-order).
 
-Battery feedback is suppressed when the display is turned of, or if warnings are displayed. See [display behavior](display.md#display-off)).
+Battery requests are ignored while the display is off or a warning is active; they are not queued.
+A request's key press still resets the [sleep timer](display.md#inactivity-sleep).
 
 #### Keymap
 

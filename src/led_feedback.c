@@ -57,6 +57,7 @@ static uint8_t brightness = CONFIG_ZMK_LED_FEEDBACK_BRIGHTNESS;
 
 // LED strip device and pixel buffer.
 static const struct device *strip = DEVICE_DT_GET(STRIP_NODE);
+// Serialize feedback state and LED writes; nested spinlocks use sleep_lock before warning_lock.
 static K_MUTEX_DEFINE(strip_lock);
 
 // Pixel buffer for the LED strip. Each element represents an RGB LED.
@@ -75,6 +76,28 @@ enum feedback_source {
 
 static atomic_t leds_enabled = ATOMIC_INIT(1);
 
+#if CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES > 0
+#define SLEEP_TIMEOUT_MS ((uint64_t)CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES * 60 * 1000)
+static atomic_t feedback_asleep = ATOMIC_INIT(0);
+static struct k_spinlock sleep_lock;
+static uint64_t sleep_deadline_ms;
+static int64_t last_activity_timestamp_ms = -1;
+static bool sleep_initialized;
+static void sleep_timeout_handler(struct k_work *work);
+#if LF_TRACK_WARNINGS
+static bool sleep_recheck(void);
+#endif
+static K_WORK_DELAYABLE_DEFINE(sleep_work, sleep_timeout_handler);
+#endif
+
+static bool feedback_sleeping(void) {
+#if CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES > 0
+    return atomic_get(&feedback_asleep);
+#else
+    return false;
+#endif
+}
+
 #if LF_TRACK_WARNINGS
 static struct lf_warning_state warning_state;
 static struct k_spinlock warning_lock;
@@ -87,23 +110,24 @@ static uint8_t early_battery_levels[LF_WARNING_MAX_PERIPHERALS];
 static bool warning_rendered;
 
 static void warning_work_handler(struct k_work *work);
+static void warning_schedule_locked(void);
 static K_WORK_DELAYABLE_DEFINE(warning_work, warning_work_handler);
 #endif
 
 static bool feedback_can_show(enum feedback_source source) {
-    if (!atomic_get(&leds_enabled)) {
+    if (!atomic_get(&leds_enabled) || feedback_sleeping()) {
         return false;
     }
 #if LF_TRACK_WARNINGS
     k_spinlock_key_t key = k_spin_lock(&warning_lock);
-    enum lf_warning_output_type active = warning_ready ? lf_warning_get_output(&warning_state).type
-                                                       : LF_WARNING_OUTPUT_NONE;
+    bool active = warning_ready && lf_warning_is_active(&warning_state);
+    enum lf_warning_output_type output =
+        warning_ready ? lf_warning_get_output(&warning_state).type : LF_WARNING_OUTPUT_NONE;
     k_spin_unlock(&warning_lock, key);
-    if (active == LF_WARNING_OUTPUT_CONNECTION) {
-        return source == FEEDBACK_CONNECTION_WARNING;
-    }
-    if (active == LF_WARNING_OUTPUT_BATTERY) {
-        return source == FEEDBACK_BATTERY_WARNING;
+    if (active) {
+        return source == FEEDBACK_LAYER_CHANGE ||
+               (source == FEEDBACK_CONNECTION_WARNING && output == LF_WARNING_OUTPUT_CONNECTION) ||
+               (source == FEEDBACK_BATTERY_WARNING && output == LF_WARNING_OUTPUT_BATTERY);
     }
 #endif
     return source != FEEDBACK_CONNECTION_WARNING && source != FEEDBACK_BATTERY_WARNING;
@@ -120,6 +144,9 @@ static void fill_pixels_locked(int lit, struct led_rgb color, bool visible) {
 }
 
 static void update_strip_locked(int lit, struct led_rgb color, enum feedback_source source) {
+    if (feedback_sleeping()) {
+        return;
+    }
     bool visible = feedback_can_show(source);
     if (!visible && atomic_get(&leds_enabled)) {
         return;
@@ -151,19 +178,34 @@ static void battery_cancel(void);
 
 #if IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_LAYER)
 
+static bool transient_layer_active;
+
+static bool warning_layer_changed(bool active) {
+    transient_layer_active = active;
+#if LF_TRACK_WARNINGS
+    k_spinlock_key_t key = k_spin_lock(&warning_lock);
+    bool was_active = warning_ready && warning_state.layer_active;
+    if (warning_ready) {
+        lf_warning_set_layer(&warning_state, k_uptime_get(), active);
+        if (was_active && !active) {
+            warning_schedule_locked();
+        }
+    }
+    bool warning_active = warning_ready && lf_warning_is_active(&warning_state);
+    k_spin_unlock(&warning_lock, key);
+    return warning_active;
+#else
+    (void)active;
+    return false;
+#endif
+}
+
 static bool layer_active;
 static bool brightness_preview;
 static bool layer_feedback_requested;
 static bool layer_change_requested;
+static bool layer_show_requested;
 static bool layer_always_on = IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_LAYER_ALWAYS_ON);
-#if CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES > 0
-static bool layer_timeout_expired;
-static bool layer_timeout_started;
-static bool layer_continuous_visible;
-#if !LF_TRACK_WARNINGS
-static uint64_t layer_timeout_boot_deadline_ms;
-#endif
-#endif
 
 // True when layer is an entry of a comma separated list of layer numbers.
 // Invalid entries are ignored.
@@ -195,30 +237,16 @@ static bool layer_continuous_enabled(void) {
 
 // Returns true if the layer should stay on.
 static bool layer_stays_on(void) {
-#if CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES > 0
-    return !layer_timeout_expired && layer_continuous_enabled();
-#else
     return layer_continuous_enabled();
-#endif
 }
 
 // Layer show and clear work handlers. These are used to update the LED strip for layer changes.
 static void layer_show_handler(struct k_work *work);
 static void layer_clear_handler(struct k_work *work);
-#if CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES > 0
-static void layer_timeout_handler(struct k_work *work);
-static void layer_timeout_gate_handler(struct k_work *work);
-static void layer_timeout_maybe_start(void);
-static void layer_timeout_note_activity(void);
-#endif
 
 // Delayable work items for layer show and clear. These allow the LED updates to be scheduled with a delay.
 static K_WORK_DELAYABLE_DEFINE(layer_show_work, layer_show_handler);
 static K_WORK_DELAYABLE_DEFINE(layer_clear_work, layer_clear_handler);
-#if CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES > 0
-static K_WORK_DELAYABLE_DEFINE(layer_timeout_work, layer_timeout_handler);
-static K_WORK_DELAYABLE_DEFINE(layer_timeout_gate_work, layer_timeout_gate_handler);
-#endif
 
 // Parses the "RRGGBB" entry of a comma separated list.
 static uint32_t palette_rgb(const char *list, int idx) {
@@ -316,24 +344,31 @@ static void draw_layer(bool preview, enum feedback_source source) {
 
 // Layer show handler. This updates the LED strip when a layer becomes active.
 static void layer_show_handler(struct k_work *work) {
+    k_mutex_lock(&strip_lock, K_FOREVER);
+    if (!layer_show_requested) {
+        k_mutex_unlock(&strip_lock);
+        return;
+    }
+    layer_show_requested = false;
     enum feedback_source source = FEEDBACK_NONE;
-    if (layer_feedback_requested) {
-        source = FEEDBACK_LAYER;
-    } else if (layer_change_requested) {
+    if (layer_change_requested) {
         source = FEEDBACK_LAYER_CHANGE;
+    } else if (layer_feedback_requested) {
+        source = FEEDBACK_LAYER;
     }
 
     layer_feedback_requested = false;
     layer_change_requested = false;
     bool preview = brightness_preview;
     brightness_preview = false;
-#if CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES > 0
-    layer_continuous_visible = false;
-#endif
 
     // Check if feedback can be shown for the current source. If not, deactivate the layer and return.
     if (!feedback_can_show(source)) {
         layer_active = false;
+        if (source == FEEDBACK_LAYER_CHANGE) {
+            warning_layer_changed(false);
+        }
+        k_mutex_unlock(&strip_lock);
         return;
     }
 
@@ -343,144 +378,56 @@ static void layer_show_handler(struct k_work *work) {
     draw_layer(preview, source);
     layer_active = true;
     k_work_reschedule(&layer_clear_work, K_MSEC(CONFIG_ZMK_LED_FEEDBACK_LAYER_DURATION_MS));
+    k_mutex_unlock(&strip_lock);
 }
 
 // Layer clear handler. This clears the LED strip when a layer is no longer active.
 static void layer_clear_handler(struct k_work *work) {
+    k_mutex_lock(&strip_lock, K_FOREVER);
+    if (work && (!layer_active || layer_show_requested)) {
+        k_mutex_unlock(&strip_lock);
+        return;
+    }
     layer_active = false;
-#if CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES > 0
-    layer_continuous_visible = false;
-#endif
 
+    if (warning_layer_changed(false)) {
+        k_mutex_unlock(&strip_lock);
+        return;
+    }
     if (!feedback_can_show(FEEDBACK_NONE)) {
+        k_mutex_unlock(&strip_lock);
         return;
     }
 
     if (layer_stays_on()) {
         draw_layer(false, FEEDBACK_NONE);
-#if CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES > 0
-        layer_continuous_visible = true;
-#endif
     } else {
         update_strip(0, (struct led_rgb){0}, FEEDBACK_NONE);
     }
+    k_mutex_unlock(&strip_lock);
 }
-
-// Layer timeout logic for inactivity.
-#if CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES > 0
-static bool layer_timeout_conditions_met(void) {
-    if (!atomic_get(&leds_enabled)) {
-        return false;
-    }
-
-    // Check if layer timeout can start
-#if LF_TRACK_WARNINGS
-    k_spinlock_key_t key = k_spin_lock(&warning_lock);
-    bool ready = warning_ready && warning_state.boot_closed &&
-                 lf_warning_get_output(&warning_state).type == LF_WARNING_OUTPUT_NONE;
-    k_spin_unlock(&warning_lock, key);
-    return ready;
-#else
-    return k_uptime_get() >= layer_timeout_boot_deadline_ms;
-#endif
-}
-
-// Start layer timeout if conditions met
-static void layer_timeout_maybe_start(void) {
-    if (layer_timeout_started || layer_timeout_expired || !layer_timeout_conditions_met()) {
-        return;
-    }
-
-    layer_timeout_started = true;
-    k_work_reschedule(&layer_timeout_work,
-                      K_MSEC(CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES *
-                             60 * 1000));
-}
-
-// Handle layer timeout expiration
-static void layer_timeout_handler(struct k_work *work) {
-    layer_timeout_started = false;
-    if (!layer_timeout_conditions_met()) {
-        layer_timeout_maybe_start();
-        return;
-    }
-
-    layer_timeout_expired = true;
-    if (layer_continuous_visible) {
-        layer_clear_handler(NULL);
-    }
-}
-
-// Gate for starting layer timeout after boot
-static void layer_timeout_gate_handler(struct k_work *work) {
-#if !LF_TRACK_WARNINGS
-    uint64_t now_ms = k_uptime_get();
-    if (now_ms < layer_timeout_boot_deadline_ms) {
-        k_work_reschedule(&layer_timeout_gate_work,
-                          K_MSEC(layer_timeout_boot_deadline_ms - now_ms));
-        return;
-    }
-#endif
-    layer_timeout_maybe_start();
-}
-
-// Note activity to reset timeout
-static void layer_timeout_note_activity(void) {
-    bool restore_continuous = layer_timeout_expired && layer_continuous_enabled();
-    layer_timeout_expired = false;
-
-    if (layer_timeout_started) {
-        k_work_reschedule(&layer_timeout_work,
-                          K_MSEC(CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES *
-                                 60 * 1000));
-    } else {
-        layer_timeout_maybe_start();
-    }
-
-    bool other_feedback_active = layer_active;
-#if IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_BATTERY)
-    other_feedback_active = other_feedback_active || battery_active;
-#endif
-    if (restore_continuous && !other_feedback_active && device_is_ready(strip) &&
-        feedback_can_show(FEEDBACK_LAYER)) {
-        layer_feedback_requested = true;
-        k_work_reschedule(&layer_show_work, K_NO_WAIT);
-    }
-}
-#endif
 
 // ZMK layer events listener. Schedules the layer_show_handler when the layer state changes.
 static int layer_listener(const zmk_event_t *eh) {
+    k_mutex_lock(&strip_lock, K_FOREVER);
     if (device_is_ready(strip) && feedback_can_show(FEEDBACK_LAYER_CHANGE)) {
+        warning_layer_changed(true);
         layer_change_requested = true;
+        layer_show_requested = true;
         k_work_reschedule(&layer_show_work, K_NO_WAIT);
     }
+    k_mutex_unlock(&strip_lock);
     return ZMK_EV_EVENT_BUBBLE;
 }
-
-// Position events for layer timeout
-#if CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES > 0
-static int position_listener(const zmk_event_t *eh) {
-    const struct zmk_position_state_changed *event = as_zmk_position_state_changed(eh);
-    if (event && event->state) {
-        layer_timeout_note_activity();
-    }
-    return ZMK_EV_EVENT_BUBBLE;
-}
-#endif
 
 // Initializes the layer feedback. Schedules the layer_show_handler if the layer should stay on.
 static int layer_init(void) {
-#if CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES > 0
-#if !LF_TRACK_WARNINGS
-    layer_timeout_boot_deadline_ms = k_uptime_get() + LF_WARNING_BOOT_MS;
-#endif
-    k_work_schedule(&layer_timeout_gate_work, K_MSEC(LF_WARNING_BOOT_MS));
-    layer_timeout_maybe_start();
-#endif
+    k_mutex_lock(&strip_lock, K_FOREVER);
     if (layer_stays_on()) {
+        layer_show_requested = true;
         k_work_reschedule(&layer_show_work, K_NO_WAIT);
     }
+    k_mutex_unlock(&strip_lock);
     return 0;
 }
 
@@ -490,12 +437,6 @@ SYS_INIT(layer_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
 ZMK_LISTENER(led_feedback_layer, layer_listener);
 // ZMK subscription for the layer listener.
 ZMK_SUBSCRIPTION(led_feedback_layer, zmk_layer_state_changed);
-#if CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES > 0
-//  Register position listener for layer timeout
-ZMK_LISTENER(led_feedback_position, position_listener);
-// Subscribe to position events for timeout
-ZMK_SUBSCRIPTION(led_feedback_position, zmk_position_state_changed);
-#endif
 
 #endif // IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_LAYER)
 
@@ -529,7 +470,16 @@ BUILD_ASSERT(STRIP_LEN > 0 && STRIP_LEN <= UINT16_MAX,
 
 // Schedule warning work
 static void warning_schedule_locked(void) {
-    k_work_reschedule(&warning_work, K_NO_WAIT);
+    if (!feedback_sleeping()) {
+        k_work_reschedule(&warning_work, K_NO_WAIT);
+    }
+}
+
+static void warning_schedule_deadline_locked(uint64_t now_ms) {
+    uint64_t deadline = lf_warning_next_deadline(&warning_state);
+    if (deadline != LF_WARNING_NO_DEADLINE) {
+        k_work_reschedule(&warning_work, K_MSEC(deadline > now_ms ? deadline - now_ms : 0));
+    }
 }
 
 // Handle connection events for warnings
@@ -537,6 +487,7 @@ static void warning_connection_event(uint8_t slot, bool connected) {
     if (slot >= PERIPHERALS || slot >= LF_WARNING_MAX_PERIPHERALS) {
         return;
     }
+    k_mutex_lock(&strip_lock, K_FOREVER);
     k_spinlock_key_t key = k_spin_lock(&warning_lock);
     uint32_t bit = UINT32_C(1) << slot;
     if (connected) {
@@ -553,6 +504,7 @@ static void warning_connection_event(uint8_t slot, bool connected) {
         warning_schedule_locked();
     }
     k_spin_unlock(&warning_lock, key);
+    k_mutex_unlock(&strip_lock);
 }
 
 #if IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_BATTERY)
@@ -560,6 +512,7 @@ static void warning_battery_event(uint8_t slot, uint8_t level) {
     if (slot >= PERIPHERALS || slot >= LF_WARNING_MAX_PERIPHERALS) {
         return;
     }
+    k_mutex_lock(&strip_lock, K_FOREVER);
     k_spinlock_key_t key = k_spin_lock(&warning_lock);
     if (warning_ready) {
         lf_warning_battery_event(&warning_state, k_uptime_get(), slot, level);
@@ -569,6 +522,7 @@ static void warning_battery_event(uint8_t slot, uint8_t level) {
         early_battery_slots |= UINT32_C(1) << slot;
     }
     k_spin_unlock(&warning_lock, key);
+    k_mutex_unlock(&strip_lock);
 }
 
 static uint8_t warning_battery_level(int slot) {
@@ -632,15 +586,32 @@ static int led_feedback_init(void) {
         config.device_numbers[slot] = slot_number(slot);
     }
 
+    k_mutex_lock(&strip_lock, K_FOREVER);
+#if CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES > 0
+    k_spinlock_key_t sleep_key = k_spin_lock(&sleep_lock);
+#endif
     k_spinlock_key_t key = k_spin_lock(&warning_lock);
     uint64_t now_ms = k_uptime_get();
     if (!lf_warning_init(&warning_state, &config, now_ms)) {
         k_spin_unlock(&warning_lock, key);
+#if CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES > 0
+        k_spin_unlock(&sleep_lock, sleep_key);
+#endif
+        k_mutex_unlock(&strip_lock);
         return -EINVAL;
     }
-    if (!atomic_get(&leds_enabled)) {
+#if CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES > 0
+    lf_warning_set_sleep_deadline(&warning_state,
+                                  sleep_initialized ? sleep_deadline_ms : now_ms + SLEEP_TIMEOUT_MS);
+#endif
+    if (!atomic_get(&leds_enabled) || feedback_sleeping()) {
         lf_warning_set_display(&warning_state, now_ms, false);
     }
+#if IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_LAYER)
+    if (transient_layer_active) {
+        lf_warning_set_layer(&warning_state, now_ms, true);
+    }
+#endif
     for (int slot = 0; slot < PERIPHERALS; slot++) {
         uint32_t bit = UINT32_C(1) << slot;
         if (early_connected_slots & bit) {
@@ -655,6 +626,10 @@ static int led_feedback_init(void) {
     warning_ready = true;
     warning_schedule_locked();
     k_spin_unlock(&warning_lock, key);
+#if CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES > 0
+    k_spin_unlock(&sleep_lock, sleep_key);
+#endif
+    k_mutex_unlock(&strip_lock);
     return 0;
 }
 
@@ -668,10 +643,16 @@ SYS_INIT(led_feedback_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
 static int battery_number;
 static int battery_last;
 static bool battery_shown;
+static uint64_t battery_deadline_ms;
 
 static void battery_handler(struct k_work *work);
 
 static K_WORK_DELAYABLE_DEFINE(battery_work, battery_handler);
+
+static void battery_schedule(uint64_t delay_ms) {
+    battery_deadline_ms = k_uptime_get() + delay_ms;
+    k_work_reschedule(&battery_work, K_MSEC(delay_ms));
+}
 
 #define BATTERY_COLORS CONFIG_ZMK_LED_FEEDBACK_BATTERY_COLORS
 
@@ -714,8 +695,20 @@ static void battery_finish(void) {
 // Shows one device at a time. The number of LEDs follows the charge and the color goes from
 // green to yellow to red. A single blue LED means there is no reading.
 static void battery_handler(struct k_work *work) {
+    k_mutex_lock(&strip_lock, K_FOREVER);
+    if (!battery_active) {
+        k_mutex_unlock(&strip_lock);
+        return;
+    }
+    uint64_t now_ms = k_uptime_get();
+    if (now_ms < battery_deadline_ms) {
+        k_work_reschedule(&battery_work, K_MSEC(battery_deadline_ms - now_ms));
+        k_mutex_unlock(&strip_lock);
+        return;
+    }
     if (!feedback_can_show(FEEDBACK_BATTERY)) {
         battery_cancel();
+        k_mutex_unlock(&strip_lock);
         return;
     }
     if (battery_shown) {
@@ -725,12 +718,14 @@ static void battery_handler(struct k_work *work) {
 
         if (battery_number > battery_last) {
             battery_finish();
+            k_mutex_unlock(&strip_lock);
             return;
         }
 
         // Short gap so two devices with the same level can be told apart.
         update_strip(0, (struct led_rgb){0}, FEEDBACK_BATTERY);
-        k_work_reschedule(&battery_work, K_MSEC(150));
+        battery_schedule(150);
+        k_mutex_unlock(&strip_lock);
         return;
     }
 
@@ -755,7 +750,8 @@ static void battery_handler(struct k_work *work) {
 
     update_strip(lit, scale_rgb(rgb), FEEDBACK_BATTERY);
     battery_shown = true;
-    k_work_reschedule(&battery_work, K_MSEC(CONFIG_ZMK_LED_FEEDBACK_BATTERY_DURATION_MS));
+    battery_schedule(CONFIG_ZMK_LED_FEEDBACK_BATTERY_DURATION_MS);
+    k_mutex_unlock(&strip_lock);
 }
 
 // Listener for peripheral battery state changes. Updates the battery level and triggers warnings if necessary.
@@ -782,6 +778,7 @@ static void show_preview(void) {
 #if IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_LAYER)
     if (device_is_ready(strip) && feedback_can_show(FEEDBACK_LAYER)) {
         brightness_preview = true;
+        layer_show_requested = true;
         k_work_reschedule(&layer_show_work, K_NO_WAIT);
     }
 #endif
@@ -789,66 +786,85 @@ static void show_preview(void) {
 
 // Changes the LED brightness in the specified direction and shows a preview.
 void zmk_led_feedback_change_brightness(int direction) {
+    k_mutex_lock(&strip_lock, K_FOREVER);
     brightness = CLAMP((int)brightness + direction * CONFIG_ZMK_LED_FEEDBACK_BRIGHTNESS_STEP,
                        CONFIG_ZMK_LED_FEEDBACK_MIN_BRIGHTNESS,
                        CONFIG_ZMK_LED_FEEDBACK_MAX_BRIGHTNESS);
 
     zmk_led_feedback_set_enabled(1);
+    k_mutex_unlock(&strip_lock);
 }
 
 // Shows the current layer on the LED strip.
 void zmk_led_feedback_show_layer(void) {
 #if IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_LAYER)
+    k_mutex_lock(&strip_lock, K_FOREVER);
     if (device_is_ready(strip) && feedback_can_show(FEEDBACK_LAYER)) {
         layer_feedback_requested = true;
+        layer_show_requested = true;
         k_work_reschedule(&layer_show_work, K_NO_WAIT);
     }
+    k_mutex_unlock(&strip_lock);
 #endif
 }
 
 // Sets whether the layer indication should always be on.
 void zmk_led_feedback_set_layer_always_on(int mode) {
 #if IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_LAYER)
+    k_mutex_lock(&strip_lock, K_FOREVER);
     layer_always_on = mode < 0 ? !layer_always_on : mode > 0;
     if (device_is_ready(strip) && feedback_can_show(FEEDBACK_LAYER)) {
+        layer_show_requested = true;
         k_work_reschedule(&layer_show_work, K_NO_WAIT);
     }
+    k_mutex_unlock(&strip_lock);
 #endif
 }
 
 // Enables or disables the LED feedback.
 void zmk_led_feedback_set_enabled(int mode) {
+    k_mutex_lock(&strip_lock, K_FOREVER);
     bool enabled = mode < 0 ? !atomic_get(&leds_enabled) : mode > 0;
     atomic_set(&leds_enabled, enabled);
 #if LF_TRACK_WARNINGS
     k_spinlock_key_t key = k_spin_lock(&warning_lock);
     if (warning_ready) {
-        lf_warning_set_display(&warning_state, k_uptime_get(), enabled);
+        lf_warning_set_display(&warning_state, k_uptime_get(), enabled && !feedback_sleeping());
+        if (!enabled) {
+            lf_warning_set_layer(&warning_state, k_uptime_get(), false);
+        }
         warning_schedule_locked();
     }
     k_spin_unlock(&warning_lock, key);
 #endif
 
+    if (!enabled) {
+#if IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_LAYER)
+        k_work_cancel_delayable(&layer_show_work);
+        k_work_cancel_delayable(&layer_clear_work);
+        layer_active = false;
+        layer_feedback_requested = false;
+        layer_change_requested = false;
+        layer_show_requested = false;
+        brightness_preview = false;
+        transient_layer_active = false;
+#endif
+#if IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_BATTERY)
+        battery_cancel();
+#endif
+    }
+
     if (!device_is_ready(strip)) {
+        k_mutex_unlock(&strip_lock);
         return;
     }
 
     if (enabled) {
         show_preview();
-#if IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_LAYER) && \
-    CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES > 0
-        layer_timeout_maybe_start();
-#endif
-    } else {
-#if IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_LAYER) && \
-    CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES > 0
-        k_work_cancel_delayable(&layer_timeout_work);
-        layer_timeout_started = false;
-        layer_timeout_expired = false;
-        layer_continuous_visible = false;
-#endif
+    } else if (!feedback_sleeping()) {
         update_strip(0, (struct led_rgb){0}, FEEDBACK_NONE);
     }
+    k_mutex_unlock(&strip_lock);
 }
 
 // Battery display logic
@@ -861,9 +877,11 @@ static void battery_take_over(void) {
     k_work_cancel_delayable(&layer_show_work);
     k_work_cancel_delayable(&layer_clear_work);
     layer_active = false;
-#if CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES > 0
-    layer_continuous_visible = false;
-#endif
+    layer_feedback_requested = false;
+    layer_change_requested = false;
+    layer_show_requested = false;
+    brightness_preview = false;
+    warning_layer_changed(false);
 #endif
 
     battery_active = true;
@@ -883,20 +901,30 @@ static void battery_start(int number) {
 
     // Dark pause before the first device, so it can't be mistaken for a layer indication.
     update_strip(0, (struct led_rgb){0}, FEEDBACK_BATTERY);
-    k_work_reschedule(&battery_work, K_MSEC(CONFIG_ZMK_LED_FEEDBACK_BATTERY_DELAY_MS));
+    battery_schedule(CONFIG_ZMK_LED_FEEDBACK_BATTERY_DELAY_MS);
 }
 #endif
 
 // Shows the battery level of the device with this number (0 = all devices, one after another).
 void zmk_led_feedback_show_battery(int number) {
 #if IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_BATTERY)
+    k_mutex_lock(&strip_lock, K_FOREVER);
     battery_start(number);
+    k_mutex_unlock(&strip_lock);
 #endif
 }
 
 // Handles warning work, updating the LED strip based on the current warning state.
 #if LF_TRACK_WARNINGS
 static void warning_work_handler(struct k_work *work) {
+    if (feedback_sleeping()) {
+        return;
+    }
+    k_mutex_lock(&strip_lock, K_FOREVER);
+    if (feedback_sleeping()) {
+        k_mutex_unlock(&strip_lock);
+        return;
+    }
     // Skip if strip not ready
     if (!device_is_ready(strip)) {
         k_spinlock_key_t key = k_spin_lock(&warning_lock);
@@ -904,11 +932,11 @@ static void warning_work_handler(struct k_work *work) {
             k_work_reschedule(&warning_work, K_MSEC(100));
         }
         k_spin_unlock(&warning_lock, key);
+        k_mutex_unlock(&strip_lock);
         return;
     }
 
     // Skip if warning not ready
-    k_mutex_lock(&strip_lock, K_FOREVER);
     k_spinlock_key_t key = k_spin_lock(&warning_lock);
     if (!warning_ready) {
         k_spin_unlock(&warning_lock, key);
@@ -918,26 +946,38 @@ static void warning_work_handler(struct k_work *work) {
 
     uint64_t now_ms = k_uptime_get();
     lf_warning_advance(&warning_state, now_ms);
+    bool sleep_due = now_ms >= warning_state.sleep_deadline_ms &&
+                     warning_state.battery_status != LF_WARNING_BATTERY_ACTIVE;
+    if (sleep_due) {
+        k_spin_unlock(&warning_lock, key);
+        k_mutex_unlock(&strip_lock);
+#if CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES > 0
+        sleep_recheck();
+#endif
+        return;
+    }
+    if (warning_state.layer_active) {
+        warning_schedule_deadline_locked(now_ms);
+        k_spin_unlock(&warning_lock, key);
+        k_mutex_unlock(&strip_lock);
+        return;
+    }
     struct lf_warning_output candidate =
         lf_warning_get_connection_candidate(&warning_state);
     struct lf_warning_output output = lf_warning_get_output(&warning_state);
-    uint64_t deadline = lf_warning_next_deadline(&warning_state);
     k_spin_unlock(&warning_lock, key);
 
     // Handle connection phase if needed
     if (candidate.type == LF_WARNING_OUTPUT_CONNECTION) {
-        fill_pixels_locked(candidate.led_count, scale_rgb(candidate.color), true);
         key = k_spin_lock(&warning_lock);
         uint64_t phase_start_ms = k_uptime_get();
         bool rendered = lf_warning_render_connection_phase(&warning_state, phase_start_ms);
-        if (!rendered) {
-            output = lf_warning_get_output(&warning_state);
-            deadline = lf_warning_next_deadline(&warning_state);
-        }
+        output = lf_warning_get_output(&warning_state);
         k_spin_unlock(&warning_lock, key);
 
         // If rendered, update LEDs
         if (rendered) {
+            fill_pixels_locked(output.led_count, scale_rgb(output.color), true);
             if (!atomic_get(&leds_enabled)) {
                 fill_pixels_locked(0, (struct led_rgb){0}, false);
             }
@@ -949,10 +989,8 @@ static void warning_work_handler(struct k_work *work) {
             layer_active = false;
             layer_feedback_requested = false;
             layer_change_requested = false;
+            layer_show_requested = false;
             brightness_preview = false;
-#if CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES > 0
-            layer_continuous_visible = false;
-#endif
 #endif
 #if IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_BATTERY)
             battery_cancel();
@@ -960,11 +998,7 @@ static void warning_work_handler(struct k_work *work) {
 
             key = k_spin_lock(&warning_lock);
             now_ms = k_uptime_get();
-            deadline = lf_warning_next_deadline(&warning_state);
-            if (deadline != LF_WARNING_NO_DEADLINE) {
-                k_work_schedule(&warning_work,
-                                K_MSEC(deadline > now_ms ? deadline - now_ms : 0));
-            }
+            warning_schedule_deadline_locked(now_ms);
             k_spin_unlock(&warning_lock, key);
             k_mutex_unlock(&strip_lock);
             return;
@@ -973,30 +1007,31 @@ static void warning_work_handler(struct k_work *work) {
 
     key = k_spin_lock(&warning_lock);
     now_ms = k_uptime_get();
-    deadline = lf_warning_next_deadline(&warning_state);
-    if (deadline != LF_WARNING_NO_DEADLINE) {
-        k_work_reschedule(&warning_work, K_MSEC(deadline > now_ms ? deadline - now_ms : 0));
+    if (output.type == LF_WARNING_OUTPUT_NONE) {
+        warning_schedule_deadline_locked(now_ms);
     }
     k_spin_unlock(&warning_lock, key);
 
     if (output.type == LF_WARNING_OUTPUT_NONE) {
         if (warning_rendered) {
             warning_rendered = false;
-            k_mutex_unlock(&strip_lock);
+#if CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES > 0
+            if (sleep_recheck()) {
+                k_mutex_unlock(&strip_lock);
+                return;
+            }
+#endif
 #if IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_LAYER)
             layer_clear_handler(NULL);
-#if CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES > 0
-            layer_timeout_maybe_start();
-#endif
 #else
             update_strip(0, (struct led_rgb){0}, FEEDBACK_NONE);
 #endif
+            k_mutex_unlock(&strip_lock);
             return;
         }
         k_mutex_unlock(&strip_lock);
-#if IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_LAYER) && \
-    CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES > 0
-        layer_timeout_maybe_start();
+#if CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES > 0
+        sleep_recheck();
 #endif
         return;
     }
@@ -1008,6 +1043,7 @@ static void warning_work_handler(struct k_work *work) {
     layer_active = false;
     layer_feedback_requested = false;
     layer_change_requested = false;
+    layer_show_requested = false;
     brightness_preview = false;
 #endif
 #if IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_BATTERY)
@@ -1017,6 +1053,158 @@ static void warning_work_handler(struct k_work *work) {
                                       ? FEEDBACK_CONNECTION_WARNING
                                       : FEEDBACK_BATTERY_WARNING;
     update_strip_locked(output.led_count, scale_rgb(output.color), source);
+    key = k_spin_lock(&warning_lock);
+    now_ms = k_uptime_get();
+    if (output.type == LF_WARNING_OUTPUT_BATTERY) {
+        lf_warning_render_battery_phase(&warning_state, now_ms);
+    }
+    warning_schedule_deadline_locked(now_ms);
+    k_spin_unlock(&warning_lock, key);
     k_mutex_unlock(&strip_lock);
 }
+#endif
+
+#if CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES > 0
+#if LF_TRACK_WARNINGS
+static bool sleep_recheck(void) {
+    k_spinlock_key_t key = k_spin_lock(&sleep_lock);
+    bool due = sleep_initialized && !feedback_sleeping() && k_uptime_get() >= sleep_deadline_ms;
+    if (due) {
+        k_work_reschedule(&sleep_work, K_NO_WAIT);
+    }
+    k_spin_unlock(&sleep_lock, key);
+    return due;
+}
+#endif
+
+static void sleep_timeout_handler(struct k_work *work) {
+    k_mutex_lock(&strip_lock, K_FOREVER);
+    k_spinlock_key_t sleep_key = k_spin_lock(&sleep_lock);
+    uint64_t now_ms = k_uptime_get();
+    if (!sleep_initialized || feedback_sleeping()) {
+        k_spin_unlock(&sleep_lock, sleep_key);
+        k_mutex_unlock(&strip_lock);
+        return;
+    }
+    if (now_ms < sleep_deadline_ms) {
+        k_work_reschedule(&sleep_work, K_MSEC(sleep_deadline_ms - now_ms));
+        k_spin_unlock(&sleep_lock, sleep_key);
+        k_mutex_unlock(&strip_lock);
+        return;
+    }
+
+#if LF_TRACK_WARNINGS
+    k_spinlock_key_t warning_key = k_spin_lock(&warning_lock);
+    if (warning_ready && warning_state.battery_status == LF_WARNING_BATTERY_ACTIVE) {
+        k_spin_unlock(&warning_lock, warning_key);
+        k_spin_unlock(&sleep_lock, sleep_key);
+        k_mutex_unlock(&strip_lock);
+        return;
+    }
+#endif
+
+    atomic_set(&feedback_asleep, 1);
+#if LF_TRACK_WARNINGS
+    if (warning_ready) {
+        lf_warning_set_display(&warning_state, now_ms, false);
+        lf_warning_set_layer(&warning_state, now_ms, false);
+        k_work_cancel_delayable(&warning_work);
+    }
+    k_spin_unlock(&warning_lock, warning_key);
+#endif
+#if IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_LAYER)
+    k_work_cancel_delayable(&layer_show_work);
+    k_work_cancel_delayable(&layer_clear_work);
+    layer_active = false;
+    layer_feedback_requested = false;
+    layer_change_requested = false;
+    layer_show_requested = false;
+    brightness_preview = false;
+    transient_layer_active = false;
+#endif
+#if IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_BATTERY)
+    battery_cancel();
+#endif
+    k_spin_unlock(&sleep_lock, sleep_key);
+
+    if (device_is_ready(strip)) {
+        fill_pixels_locked(0, (struct led_rgb){0}, false);
+        led_strip_update_rgb(strip, pixels, STRIP_LEN);
+    }
+    k_mutex_unlock(&strip_lock);
+}
+
+static void sleep_note_activity(int64_t timestamp_ms) {
+    k_mutex_lock(&strip_lock, K_FOREVER);
+    k_spinlock_key_t sleep_key = k_spin_lock(&sleep_lock);
+    // ZMK can re-raise captured combo events with their original timestamps.
+    if (timestamp_ms <= last_activity_timestamp_ms) {
+        k_spin_unlock(&sleep_lock, sleep_key);
+        k_mutex_unlock(&strip_lock);
+        return;
+    }
+    last_activity_timestamp_ms = timestamp_ms;
+    bool was_asleep = feedback_sleeping();
+#if !LF_TRACK_WARNINGS && !IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_LAYER)
+    (void)was_asleep;
+#endif
+    uint64_t now_ms = k_uptime_get();
+    sleep_initialized = true;
+    sleep_deadline_ms = now_ms + SLEEP_TIMEOUT_MS;
+    atomic_set(&feedback_asleep, 0);
+    k_work_reschedule(&sleep_work, K_MSEC(SLEEP_TIMEOUT_MS));
+
+#if LF_TRACK_WARNINGS
+    k_spinlock_key_t warning_key = k_spin_lock(&warning_lock);
+    if (warning_ready) {
+        lf_warning_set_sleep_deadline(&warning_state, sleep_deadline_ms);
+        if (was_asleep) {
+            lf_warning_set_display(&warning_state, now_ms, atomic_get(&leds_enabled));
+        }
+        warning_schedule_locked();
+    }
+    k_spin_unlock(&warning_lock, warning_key);
+#endif
+    k_spin_unlock(&sleep_lock, sleep_key);
+
+#if IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_LAYER)
+    if (was_asleep && layer_continuous_enabled() && device_is_ready(strip) &&
+        feedback_can_show(FEEDBACK_LAYER)) {
+        layer_feedback_requested = true;
+        layer_show_requested = true;
+        k_work_reschedule(&layer_show_work, K_NO_WAIT);
+    }
+#endif
+    k_mutex_unlock(&strip_lock);
+}
+
+static int position_listener(const zmk_event_t *eh) {
+    const struct zmk_position_state_changed *event = as_zmk_position_state_changed(eh);
+    if (event && event->state) {
+        sleep_note_activity(event->timestamp);
+    }
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+static int sleep_init(void) {
+    k_spinlock_key_t key = k_spin_lock(&sleep_lock);
+    if (!sleep_initialized) {
+        sleep_initialized = true;
+        sleep_deadline_ms = k_uptime_get() + SLEEP_TIMEOUT_MS;
+        k_work_reschedule(&sleep_work, K_MSEC(SLEEP_TIMEOUT_MS));
+    }
+#if LF_TRACK_WARNINGS
+    k_spinlock_key_t warning_key = k_spin_lock(&warning_lock);
+    if (warning_ready) {
+        lf_warning_set_sleep_deadline(&warning_state, sleep_deadline_ms);
+    }
+    k_spin_unlock(&warning_lock, warning_key);
+#endif
+    k_spin_unlock(&sleep_lock, key);
+    return 0;
+}
+
+SYS_INIT(sleep_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
+ZMK_LISTENER(led_feedback_position, position_listener);
+ZMK_SUBSCRIPTION(led_feedback_position, zmk_position_state_changed);
 #endif

@@ -19,11 +19,9 @@ This module can also be used on regular (split) keyboards, but it only reports o
     - Hooks for use in your own zmk-config repo to change module behavior
 - [Connection Status](#connection-feedback)
     - Warns when a required peripheral is missing.
-        - Warnings are only displayed during the first 20 seconds after booting the dongle.
 - [Battery Status](#battery-feedback)
     - Shows the battery level of a peripheral (on request with a keycode).
-    - warns when a required peripheral reports a low battery level below a threshold.
-        - Warnings are only displayed during the first 20 seconds after booting the dongle.
+    - Checks once after connection warnings clear and warns if a required peripheral is low.
 - [Keycodes](docs/keycodes.md)
     - Change the features displayed on the dongle with keycodes.
 - [Connection](docs/flashing-and-pairing.md#connecting-the-dongle-to-your-computer)
@@ -31,11 +29,22 @@ This module can also be used on regular (split) keyboards, but it only reports o
 
 ### Warning behavior
 
-Connection and low-battery warnings are independent opt-ins and both default to off. Warnings are only displayed during the first 20 seconds after the dongle is connected to USB (booted). These warnings provide basic troubleshooting, but are not repeated or shown again after the boot period.
+Connection and low-battery warnings are independent opt-ins and both default to off. A connection
+warning continues while a required peripheral is missing, including after power-on or a later
+disconnection, subject to sleep and display off.
 
-A connection warning will display during the full boot period until it's resolved. A Low battery warning finishes its [configured blinks](docs/battery-feedback.md#battery-warning-blinks) once started. Connection warnings take priority over battery warnings.
+After the connection-warning condition has been clear for one second, the module checks available
+battery readings once. A low battery triggers the full [configured warning](docs/battery-feedback.md#battery-warning-blinks);
+unavailable or zero readings do not trigger a retry. A started battery warning finishes before a
+new connection warning is shown. If connection warnings are disabled or no peripherals are
+required, the one-second interval starts after initialization. Sleep or display off before the
+check cancels the wait; a fresh interval starts after waking or turning the display back on.
 
-While a warning is active, layer feedback and on-demand battery displays are suppressed. [Turning the display off](docs/display.md#display-off) hides connection warnings and cancels any battery-warning.
+A transient layer change takes priority over warnings; an interrupted battery phase resumes for
+its full duration. On-demand layer and battery displays are suppressed during warnings. Brightness
+keys change the brightness without replacing a warning with a preview.
+[Turning the display off](docs/display.md#display-off) hides connection warnings and cancels a
+started battery warning.
 
 ## Compatibility
 
@@ -103,8 +112,15 @@ These options are shared between this module's feedback features. Use them in yo
 | `CONFIG_ZMK_LED_FEEDBACK_MAX_BRIGHTNESS`                                         | `128`   | Maximum brightness (1-255). Runtime brightness keys stop at this limit. (See [Keycodes](docs/keycodes.md)) |
 | `CONFIG_ZMK_LED_FEEDBACK_BRIGHTNESS_STEP`                                        | `16`    | Brightness change for each key press.                                                                      |
 | `CONFIG_ZMK_LED_FEEDBACK_BLINK_INTERVAL_MS`                                      | `500`   | Warning phase duration in milliseconds; accepted range is `100-1000`.                                      |
+| `CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES`                                  | `1`     | Stop LED feedback after inactivity; `0` disables sleep, otherwise `1-60` minutes.                           |
 
 Brightness values must satisfy `minimum <= initial brightness <= maximum`. Invalid values fail the build instead of silently using the devault value.
+
+The sleep timer starts when the module initializes. A key press resets it or wakes feedback; a
+key release or a connection, battery, or layer event does not. Sleep is separate from
+[display off](docs/display.md#display-off), so waking does not turn on a manually disabled display.
+An active battery warning finishes before sleep unless a key press resets the timer.
+The timer also runs while the display is manually off.
 
 ##### Example
 
@@ -155,7 +171,7 @@ Use them in your zmk-config [`.conf`](docs/dongle-setup.md#dongle-configuration-
 
 | Option                               | Default | Description                           |
 | ------------------------------------ | ------- | ------------------------------------- |
-| `CONFIG_ZMK_LED_FEEDBACK_CONNECTION` | `n`     | Enable boot-only connection warnings. |
+| `CONFIG_ZMK_LED_FEEDBACK_CONNECTION` | `n`     | Enable connection warnings. |
 
 The `CONFIG_ZMK_LED_FEEDBACK_REQUIRED_PERIPHERALS` option is shared with [battery feedback](docs/battery-feedback.md). It is used to include peripherals in connection warnings. See [the required peripherals](docs/peripheral-numbering.md#required-peripherals) documentation.
 
@@ -189,7 +205,7 @@ Use them in your zmk-config [`.conf`](docs/dongle-setup.md#dongle-configuration-
 | ------------------------------------------------ | ------------------------------- | ---------------------------------------------------------------------- |
 | `CONFIG_ZMK_LED_FEEDBACK_BATTERY`                | `n`                             | Enable the `led_bat` behavior and peripheral battery-level fetching.   |
 | `CONFIG_ZMK_LED_FEEDBACK_BATTERY_COLORS`         | `"00FF00,FFFF00,FF0000,0000FF"` | Battery colors in order: high, medium, low, no reading.                |
-| `CONFIG_ZMK_LED_FEEDBACK_BATTERY_WARNING_LEVEL`  | `0`                             | Boot warning threshold: `0` off, or `2-100`; level `0` is unavailable. |
+| `CONFIG_ZMK_LED_FEEDBACK_BATTERY_WARNING_LEVEL`  | `0`                             | One-time warning threshold: `0` off, or `2-100`; level `0` is unavailable. |
 | `CONFIG_ZMK_LED_FEEDBACK_BATTERY_WARNING_BLINKS` | `5`                             | Battery warning cycles (`1-10`), completed at most once per boot.      |
 | `CONFIG_ZMK_LED_FEEDBACK_BATTERY_DELAY_MS`       | `500`                           | Off time after a battery key press before the first level appears.     |
 | `CONFIG_ZMK_LED_FEEDBACK_BATTERY_DURATION_MS`    | `1000`                          | How long each device's battery level stays lit.                        |

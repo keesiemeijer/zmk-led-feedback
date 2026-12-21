@@ -4,6 +4,15 @@ config ZMK_LED_FEEDBACK
 
 if ZMK_LED_FEEDBACK
 
+config ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES
+    int "Minutes of inactivity before LED feedback sleeps (0 = never)"
+    range 0 60
+    default 1
+    help
+      Stop LED feedback after this many minutes without a key press. A key press
+      wakes feedback without overriding the display's manual on/off setting.
+      Set to 0 to disable the timeout.
+
 config ZMK_LED_FEEDBACK_LAYER
     bool "Show the active layer when it changes"
     default y
@@ -56,18 +65,8 @@ config ZMK_LED_FEEDBACK_LAYER_ALWAYS_ON_LAYERS
       The layer indication of these layers stays on, also when ZMK_LED_FEEDBACK_LAYER_ALWAYS_ON
       is off. Other layers turn off after the layer duration. Example: "2,7".
 
-config ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES
-    int "Minutes of inactivity before continuous layer indication turns off (0 = never)"
-    range 0 60
-    default 0
-    depends on ZMK_LED_FEEDBACK_LAYER
-    help
-      Turns off continuous layer indication after the specified number of minutes without key
-      presses. The timer starts after the boot warning window and any active battery warning end.
-      A key press turns the indication back on. Set to 0 to disable the timeout.
-
 config ZMK_LED_FEEDBACK_CONNECTION
-    bool "Show connection warnings during boot"
+    bool "Show warnings while a required peripheral is disconnected"
     default n
     depends on ZMK_SPLIT
 
@@ -109,12 +108,13 @@ config ZMK_LED_FEEDBACK_BATTERY_COLORS
       low battery.
 
 config ZMK_LED_FEEDBACK_BATTERY_WARNING_LEVEL
-    int "Warn below this battery level during boot (0 = off, 2-100 = on)"
+    int "Warn once below this battery level (0 = off, 2-100 = on)"
     default 0
     depends on ZMK_LED_FEEDBACK_BATTERY
     help
-            During boot, warn once if a required peripheral reports a nonzero battery level below this
-            threshold. Set 0 to disable or 2-100 to enable. The warning does not identify the device.
+      After connections have been clear for one second, check once for a required peripheral with
+      a nonzero battery level below this threshold. Set 0 to disable or 2-100 to enable. The
+      warning does not identify the device.
 
 config ZMK_LED_FEEDBACK_BATTERY_WARNING_BLINKS
         int "Number of times the battery warning blinks (1-10)"

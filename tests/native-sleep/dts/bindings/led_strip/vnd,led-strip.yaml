@@ -1,0 +1,7 @@
+description: LED strip probe for native ZMK tests
+compatible: "vnd,led-strip"
+include: base.yaml
+properties:
+  chain-length:
+    type: int
+    required: true

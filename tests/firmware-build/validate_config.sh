@@ -48,6 +48,27 @@ run_case() {
 run_case defaults success configure ""
 grep -qx '# CONFIG_ZMK_LED_FEEDBACK_CONNECTION is not set' "$VALIDATION_BUILD_ROOT/defaults/zephyr/.config"
 grep -qx '# CONFIG_ZMK_LED_FEEDBACK_BATTERY is not set' "$VALIDATION_BUILD_ROOT/defaults/zephyr/.config"
+grep -qx 'CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES=1' "$VALIDATION_BUILD_ROOT/defaults/zephyr/.config"
+run_case sleep_disabled success configure "" -DCONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES=0
+grep -qx 'CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES=0' "$VALIDATION_BUILD_ROOT/sleep_disabled/zephyr/.config"
+run_case sleep_max success configure "" -DCONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES=60
+grep -qx 'CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES=60' "$VALIDATION_BUILD_ROOT/sleep_max/zephyr/.config"
+run_case sleep_layer_disabled success build "" -DCONFIG_ZMK_LED_FEEDBACK_LAYER=n
+grep -qx '# CONFIG_ZMK_LED_FEEDBACK_LAYER is not set' "$VALIDATION_BUILD_ROOT/sleep_layer_disabled/zephyr/.config"
+grep -qx 'CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES=1' "$VALIDATION_BUILD_ROOT/sleep_layer_disabled/zephyr/.config"
+readelf -sW "$VALIDATION_BUILD_ROOT/sleep_layer_disabled/zephyr/zmk.elf" >"$VALIDATION_BUILD_ROOT/sleep_layer_disabled.symbols"
+position_addr=$(awk '$8 == "zmk_event_sub_led_feedback_positionzmk_position_state_changed" { print $2 }' "$VALIDATION_BUILD_ROOT/sleep_layer_disabled.symbols")
+hold_tap_addr=$(awk '$8 == "zmk_event_sub_behavior_hold_tapzmk_position_state_changed" { print $2 }' "$VALIDATION_BUILD_ROOT/sleep_layer_disabled.symbols")
+combo_addr=$(awk '$8 == "zmk_event_sub_combozmk_position_state_changed" { print $2 }' "$VALIDATION_BUILD_ROOT/sleep_layer_disabled.symbols")
+if [ -z "$position_addr" ] || [ -z "$hold_tap_addr" ] || [ -z "$combo_addr" ] ||
+	[ "$((0x$position_addr))" -ge "$((0x$hold_tap_addr))" ] ||
+	[ "$((0x$position_addr))" -ge "$((0x$combo_addr))" ]; then
+	printf 'sleep_layer_disabled: position listener does not precede combo and hold-tap listeners\n'
+	exit 1
+fi
+run_case sleep_negative failure configure 'outside the active range' -DCONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES=-1
+run_case sleep_too_high failure configure 'outside the active range' -DCONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES=61
+run_case removed_layer_timeout failure configure 'undefined symbol ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES' -DCONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES=1
 run_case connection_only success configure "" -DCONFIG_ZMK_LED_FEEDBACK_CONNECTION=y
 grep -qx 'CONFIG_ZMK_LED_FEEDBACK_CONNECTION=y' "$VALIDATION_BUILD_ROOT/connection_only/zephyr/.config"
 grep -qx '# CONFIG_ZMK_LED_FEEDBACK_BATTERY is not set' "$VALIDATION_BUILD_ROOT/connection_only/zephyr/.config"

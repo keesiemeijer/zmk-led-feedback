@@ -2,9 +2,283 @@
 
 ## Status
 
-Run these checks after the relevant implementation and automated tests are complete. They are a plan, not results from tests already performed. The [specification](spec.md) controls expected behavior.
+The [sleep-timer rewrite checks](#sleep-timer-rewrite-hardware-checks) below are **in progress**.
+The older boot-window plan and observations following them are historical: they describe the
+previous implementation and are not evidence for the rewrite.
 
-The configurations use the current option names. All seven dongle profiles and the awake, sleep,
+## Sleep-timer rewrite hardware checks
+
+These checks use the current [specification](spec.md), which incorporates the approved
+[sleep-timer rewrite](sleep-timer.md). Record the date, board and strip, firmware build, pairing slots,
+peripheral battery readings, actions, and observations for each run. Mark a case inconclusive if
+the required report, device, timing, or observation is unavailable. The [automated scenario
+mapping](sleep-timer-implementation-strategy.md#acceptance-scenario-coverage) covers exact
+boundaries; visual timing alone does not establish when ZMK processed an event.
+
+### Preparation and safety
+
+- Use the known `nice_nano_v2`-compatible dongle with its four-LED SPI3/P0.06 GRB strip and two
+  Lily58 halves only after confirming that the actual hardware and wiring match. Otherwise adapt
+  the board and overlay for the actual hardware; do not flash an image built for a different board.
+- Work from an isolated copy of the complete Lily58 `config/` directory, retaining its keymap,
+  `mouse.dtsi`, and other files. The existing [hardware and preparation](#hardware-and-preparation)
+  section describes its LED controls and pairing assumptions; verify these against the actual
+  keymap and devices. Do not edit the live keyboard configuration.
+- Preserve existing pairings. Normal firmware updates do not require `settings_reset`; do not
+  erase settings or re-pair for these tests. Before flashing, identify the correct device and its
+  bootloader volume and keep a known-good normal firmware image available for restoration.
+- Keep peripherals powered and connected where a test needs them. Confirm their actual battery
+  levels and reporting configuration. A test threshold of `100` qualifies readings `1-99`, not
+  `0`, unavailable, or `100`. Do not short, overdischarge, or otherwise force a battery to an
+  unsafe voltage. A displayed percentage does not prove that the dongle received it before its
+  one-time check.
+- Flash only after the actual hardware is confirmed and the test operator is ready to observe.
+  Use the normal bootloader procedure and restore normal firmware after testing.
+
+### Isolated dongle profiles
+
+Use the following complete contents for `config/keyworks_lily58_dongle.conf` in the isolated
+copy. **R1** has both warnings enabled, a one-minute sleep timer, five battery blinks, and
+500 ms warning phases:
+
+```ini
+CONFIG_ZMK_SPLIT=y
+CONFIG_ZMK_SPLIT_ROLE_CENTRAL=y
+CONFIG_ZMK_SPLIT_BLE_CENTRAL_PERIPHERALS=2
+CONFIG_ZMK_POINTING=y
+CONFIG_ZMK_DISPLAY=n
+CONFIG_SPI=y
+CONFIG_LED_STRIP=y
+CONFIG_WS2812_STRIP=y
+CONFIG_ZMK_SLEEP=n
+CONFIG_ZMK_LED_FEEDBACK=y
+CONFIG_ZMK_LED_FEEDBACK_LAYER=y
+CONFIG_ZMK_LED_FEEDBACK_BATTERY=y
+CONFIG_ZMK_LED_FEEDBACK_CONNECTION=y
+CONFIG_ZMK_LED_FEEDBACK_REQUIRED_PERIPHERALS=-1
+CONFIG_ZMK_LED_FEEDBACK_BATTERY_WARNING_LEVEL=100
+CONFIG_ZMK_LED_FEEDBACK_BATTERY_WARNING_BLINKS=5
+CONFIG_ZMK_LED_FEEDBACK_BLINK_INTERVAL_MS=500
+CONFIG_ZMK_LED_FEEDBACK_BRIGHTNESS=64
+CONFIG_ZMK_LED_FEEDBACK_MIN_BRIGHTNESS=10
+CONFIG_ZMK_LED_FEEDBACK_MAX_BRIGHTNESS=128
+CONFIG_ZMK_LED_FEEDBACK_LAYER_COLORS="800080,00FFFF,00FFFF"
+CONFIG_ZMK_LED_FEEDBACK_SLOT_ORDER="1,2"
+CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES=1
+```
+
+**R2** uses the same isolated configuration with build overrides
+`CONFIG_ZMK_LED_FEEDBACK_BATTERY_WARNING_BLINKS=10` and
+`CONFIG_ZMK_LED_FEEDBACK_BLINK_INTERVAL_MS=1000`. Its warning lasts approximately 29 seconds:
+ten red/yellow pairs plus nine one-second pauses. This longer sequence makes sleep deferral
+observable without changing the one-minute timeout.
+
+Build both profiles into fresh directories with the ZMK v0.3 workspace. The commands below assume
+this module is the current directory and `~/github/lily58` contains the verified keyboard module.
+Set `TEST_DIR` to the absolute path of the isolated directory containing `config/`; adapt the
+keyboard mount and shield if necessary. Neither command flashes a device.
+
+```sh
+export TEST_DIR="/absolute/path/to/isolated-test-directory"
+docker run --rm --entrypoint sh \
+  -v "$HOME/github/zmk-build-workspace:/workspace:ro" \
+  -v "$PWD:/module:ro" -v "$HOME/github/lily58:/keyboard:ro" \
+  -v "$TEST_DIR:/test" -w /workspace zmkfirmware/zmk-dev-arm:4.1-branch -c '
+    test ! -e /test/build-r1 &&
+    west build -s /workspace/zmk/app -d /test/build-r1 -b nice_nano_v2 -- \
+      -DZephyr_DIR=/workspace/zephyr/share/zephyr-package/cmake \
+      -DZMK_CONFIG=/test/config "-DZMK_EXTRA_MODULES=/module;/keyboard" \
+      -DSHIELD=keyworks_lily58_dongle
+  '
+docker run --rm --entrypoint sh \
+  -v "$HOME/github/zmk-build-workspace:/workspace:ro" \
+  -v "$PWD:/module:ro" -v "$HOME/github/lily58:/keyboard:ro" \
+  -v "$TEST_DIR:/test" -w /workspace zmkfirmware/zmk-dev-arm:4.1-branch -c '
+    test ! -e /test/build-r2 &&
+    west build -s /workspace/zmk/app -d /test/build-r2 -b nice_nano_v2 -- \
+      -DZephyr_DIR=/workspace/zephyr/share/zephyr-package/cmake \
+      -DZMK_CONFIG=/test/config "-DZMK_EXTRA_MODULES=/module;/keyboard" \
+      -DSHIELD=keyworks_lily58_dongle \
+      -DCONFIG_ZMK_LED_FEEDBACK_BATTERY_WARNING_BLINKS=10 \
+      -DCONFIG_ZMK_LED_FEEDBACK_BLINK_INTERVAL_MS=1000
+  '
+```
+
+Before any flash, inspect each generated `zephyr/.config` and `zephyr/zephyr.dts`: verify the
+board and strip, central role, two slots and mapping, both warning options, threshold `100`,
+sleep timeout `1`, and the profile-specific blink count and interval. Confirm that the expected
+`zephyr/zmk.uf2` exists. Reject a build with ignored or invalid requested settings. Do not flash
+the generic automated-test fixture firmware: it is not the Lily58 hardware configuration.
+
+### Rewrite observations
+
+1. **Connection warning and sleep (R1):** Power on one half and leave the other off, then
+   power-cycle the dongle. After the first half connects, its missing required counterpart should
+   cause a repeating red warning. Without key presses, the strip should go dark about one minute
+   after initialization. Powering the missing half on must not wake it. Press a key on a
+   connected half: feedback wakes and reflects the current connection state. Repeat leaving the
+   other half off; the missing-device warning should return after the key press.
+2. **Later disconnection and layers (R1):**
+   1. Connect both halves.
+   2. Wait until feedback is awake.
+   3. Wait for any battery warning to finish.
+   4. Turn one half off.
+   5. Confirm that the repeating red connection warning appears, even well after power-on.
+   6. Press and hold a momentary layer key on the connected half.
+   7. Confirm that the transient layer indication temporarily takes priority over the warning.
+   8. Release the momentary layer key.
+   9. Confirm that releasing the key produces another layer change.
+   10. While the half is still off, confirm that the red connection warning restarts afterward.
+   11. Turn the missing half on.
+   12. Confirm that the connection warning clears.
+   13. Turn one half off again and confirm that the connection warning is blinking.
+   14. Press and hold a momentary layer key on the connected half, starting a stopwatch at the key-down.
+   15. Keep the key held for about 55 seconds, then release it without pressing another key.
+   16. Confirm that the connection warning resumes after the layer indication.
+   17. Confirm that the warning stops around one minute after the original key-down, not one
+       minute after the release. The strip should then remain dark for several seconds, rather
+       than just the warning's normal 500 ms dark blink phase.
+3. **One-time battery warning (R1):**
+   1. Connect one required half and leave the other off.
+   2. Power-cycle the dongle.
+   3. Allow the connected half time to report a qualifying battery level from 1 to 99%.
+   4. Turn on the missing half.
+   5. Confirm that, after the connection warning clears for one second, a complete five-cycle red/yellow battery warning appears.
+   6. If no warning appears and a qualifying reading was not known to have reached the dongle before the check, mark this run inconclusive.
+   7. Start a separate run by leaving one half off and power-cycling the dongle.
+   8. Allow the connected half time to report a qualifying battery level.
+   9. Turn on the missing half and wait for the battery warning to start.
+   10. Turn one half off while the battery warning is visible.
+   11. Confirm that the battery warning finishes before the connection warning appears.
+   12. Turn the missing half back on.
+   13. Confirm that the connection warning clears and no second battery warning appears without another power cycle.
+   14. If no battery warning starts and the reading was not known to have reached the dongle before the check, mark the second run inconclusive.
+4. **Controls and priority (R1):**
+   1. Connect both halves and wait for any battery warning to finish.
+   2. Turn one half off and wait for the connection warning.
+   3. Change layers and confirm that the layer indication temporarily takes priority.
+   4. During the warning, request an on-demand battery display.
+   5. During the warning, request an `LF_LAYER` display.
+   6. During the warning, change the brightness.
+   7. Confirm that the warning uses the changed brightness without a preview or restart.
+   8. During the warning, toggle continuous layer display with `LF_LAYER_TOG`.
+   9. Turn the missing half back on and wait for the connection warning to clear.
+   10. Confirm that neither requested display appears later and that the changed continuous-layer setting applies.
+   11. Restore the continuous-layer setting if needed.
+   12. Start a separate run by leaving one half off and power-cycling the dongle.
+   13. Allow the connected half time to report a qualifying battery level.
+   14. Turn on the missing half and wait for a battery warning.
+   15. Turn the display off during the battery warning.
+   16. Confirm that the strip stays dark.
+   17. Turn the display on and confirm that the canceled battery warning does not replay.
+   18. Repeat the battery-warning run until both halves are connected and the battery warning is visible.
+   19. Hold J and K together to activate momentary layer 3 and trigger its layer indication.
+   20. While holding J and K, press A (`LF_OFF` on layer 3) within the 1000 ms layer indication.
+   21. Release the keys and confirm that the strip stays dark.
+   22. Turn the display on and confirm that the canceled battery warning does not replay.
+   23. Mark this subcase inconclusive if `LF_OFF` was not pressed while the layer indication was visible.
+   24. Mark any subcase untested if its required binding is unavailable on the active half.
+   25. Mark a battery-warning subcase inconclusive if no warning starts and a qualifying reading was not known to have reached the dongle before the check.
+5. **Sleep deferral (R2):**
+   1. Flash the R2 dongle firmware using the safety precautions above.
+   2. Connect one required half and leave the other off.
+   3. Power-cycle the dongle and allow the connected half time to report a qualifying battery level.
+   4. Press and hold a momentary layer key on the connected half.
+   5. Start a stopwatch at that key-down and make no further key presses.
+   6. Around 35-40 seconds on the stopwatch, turn on the missing half.
+   7. Confirm that a battery warning starts before 60 seconds on the stopwatch.
+   8. Observe the warning through the 60-second inactivity deadline.
+   9. Confirm that the warning completes before the strip sleeps.
+   10. Start a separate run with the same setup and hold the layer key again.
+   11. Start the stopwatch at the key-down and turn on the missing half around 35-40 seconds.
+   12. Start a recording and confirm that the battery warning starts before 60 seconds.
+   13. Release the held layer key shortly before 60 seconds without pressing another key.
+   14. Use the recording to confirm that the layer indication overlaps the inactivity deadline.
+   15. Confirm that the interrupted battery-warning phase resumes for its full duration and the warning completes before sleep.
+   16. Start another separate run with the same setup and turn on the missing half around 35-40 seconds after the key-down.
+   17. Confirm that the battery warning starts before the 60-second deadline.
+   18. Press a key after the deadline but before the warning finishes.
+   19. Confirm that the battery warning completes.
+   20. Without pressing another key, turn off one half immediately after the warning completes.
+   21. Confirm that the red connection warning appears before the new one-minute interval expires.
+   22. Mark the run inconclusive if the disconnect is not detected before the new interval expires.
+   23. Mark a run inconclusive if the warning starts too late, no qualifying report is available, or the required overlap cannot be established.
+6. **Manual off and wake (R1):**
+   1. Flash the R1 dongle firmware if R2 is currently installed, using the safety precautions above.
+   2. Connect both halves and wait for any battery warning to finish.
+   3. Turn the display off with `LF_OFF`.
+   4. Turn one half off and on again without pressing a key.
+   5. Confirm that the connection events do not turn the display on.
+   6. Leave the display off without key presses for more than one minute.
+   7. Press an ordinary key that does not control the display.
+   8. Confirm that the strip stays dark; waking cannot be confirmed visually while the display is off.
+   9. Press `LF_ON` or a brightness key.
+   10. Confirm that the display turns on; the key press starts a fresh inactivity interval.
+   11. If a battery report can be independently observed while the display is off or feedback is asleep, confirm that it does not wake feedback or turn the display on.
+   12. Mark the battery-report subcase inconclusive if the report cannot be established; a missing battery warning does not establish that a report occurred.
+
+### Rewrite hardware results
+
+- **2026-12-21, Test 1 (R1): Passed for the reported observations.** After the strip went dark
+  after about one minute, powering on the previously missing half did not wake feedback. A later
+  key press woke it and displayed the one-time battery warning, showing that feedback resumed with
+  the current all-connected state. Repeating the test with the other half left off, a key press
+  displayed the connection warning for the missing device. Existing pairings were retained. The
+  initial pre-sleep red warning was not separately noted in this run.
+- **2026-12-21, Test 2 (R1): Partially passed.** After the battery warning finished, turning a
+  half off produced the repeating red connection warning. Holding a momentary layer key displayed
+  the layer indication, and releasing it displayed the default layer. The red connection warning
+  then restarted while the half remained off. Turning the missing half on cleared the connection
+  warning. In the follow-up, the warning resumed after the 1000 ms layer indication. Whether it
+  stopped at the original inactivity deadline has not yet been reported.
+- **2026-12-21, Test 3 (R1): Passed for the reported observations.** A five-cycle red/yellow
+  battery warning appeared after the missing half reconnected. Disconnecting a half during the
+  battery warning did not interrupt it. No second battery warning appeared after the missing half
+  was turned on again. Exact event timing and the subsequent connection-warning appearance were
+  not separately reported.
+- **2026-12-21, Test 4 (R1): Passed for the reported observations.** The layer indication took priority over the
+  connection warning. On-demand battery and `LF_LAYER` requests were ignored during the warning
+  and did not appear after reconnection. Brightness changed without a preview, and continuous
+  layer display persisted after the warning. Turning the display off during a battery warning
+  kept the strip dark; it remained dark after the display was turned back on. Pressing `LF_OFF`
+  while the battery warning was paused for the J+K layer indication also kept the strip dark;
+  quickly turning the display back on did not resume or replay the canceled battery warning.
+- **2026-12-21, Test 5: Partially observed.** A battery warning started after 35 seconds and
+  completed before sleep. In another run, releasing the held key around the 60-second mark
+  produced a layer indication; the battery warning continued beyond the inactivity deadline and
+  completed for its full duration. Exact overlap of the layer indication with the deadline and
+  the firmware profile were not separately confirmed. In the subsequent-keypress run, a key press
+  after the deadline and before the battery warning finished prevented immediate sleep: powering
+  off a half after the warning finished produced the red connection warning.
+- **2026-12-21, Test 6: Partially observed.** The display turned back on in step 10. No battery
+  warning appeared again after the warning had already finished. This does not establish whether
+  a battery report occurred while the display was off or feedback was asleep. A battery-display
+  key press left the manually off display dark even after the one-minute deadline.
+
+### Inconclusive or unreported hardware checks
+
+- **Test 1:** The initial pre-sleep connection warning was not separately reported.
+- **Test 2:** It was not reported whether a layer-key release left the original inactivity
+  deadline unchanged.
+- **Test 3:** Exact connection-clear timing and the appearance of the connection warning after
+  the interrupted battery warning were not separately reported.
+- **Test 5:** The firmware profile and the exact overlap between the layer indication and the
+  inactivity deadline were not independently confirmed.
+- **Test 6:** Automatic battery reports were not independently observed while feedback was off
+  or asleep. An internal wake while the display is manually off cannot be confirmed from a dark
+  strip. The connection-event subcase and the fresh inactivity interval after `LF_ON` were not
+  separately reported.
+
+These are limitations of the reported hardware observations, not failures. Exact event-order and
+deadline boundaries are covered by the automated tests described in the
+[acceptance scenario mapping](sleep-timer-implementation-strategy.md#acceptance-scenario-coverage).
+
+## Historical boot-window plan
+
+The remainder of this document is retained for its prior configuration and recorded
+observations only. Its expected boot-window behavior does not apply to the sleep-timer rewrite.
+
+The historical configurations used the then-current option names. All seven dongle profiles and the awake, sleep,
 and no-report peripheral configurations were built against ZMK v0.3; every explicitly requested
 setting matched the generated `.config`. Tests 3-5 have passed their reported visual checks on
 the revised-cutoff firmware. Exact event timestamps were not captured and are not required for

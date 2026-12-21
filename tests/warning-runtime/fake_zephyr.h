@@ -4,17 +4,25 @@
 #include <stdint.h>
 #include <string.h>
 
+#ifdef LF_FAKE_THREADS
+#include <pthread.h>
+#endif
+
 #define CONFIG_ZMK_LED_FEEDBACK 1
 #ifndef CONFIG_ZMK_LED_FEEDBACK_CONNECTION
 #define CONFIG_ZMK_LED_FEEDBACK_CONNECTION 1
 #endif
+#ifndef CONFIG_ZMK_LED_FEEDBACK_BATTERY
 #define CONFIG_ZMK_LED_FEEDBACK_BATTERY 1
+#endif
+#ifndef CONFIG_ZMK_LED_FEEDBACK_LAYER
 #define CONFIG_ZMK_LED_FEEDBACK_LAYER 1
+#endif
 #define CONFIG_ZMK_LED_FEEDBACK_LAYER_ALWAYS_ON 0
 #define CONFIG_ZMK_LED_FEEDBACK_LAYER_ALWAYS_ON_LAYERS ""
 #define CONFIG_ZMK_LED_FEEDBACK_LAYER_DURATION_MS 1000
-#ifndef CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES
-#define CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES 1
+#ifndef CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES
+#define CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES 1
 #endif
 #define CONFIG_ZMK_LED_FEEDBACK_LAYER_COLORS "00FF00,FFFF00"
 #define CONFIG_ZMK_LED_FEEDBACK_LAYER_COLORS_PER_LAYER ""
@@ -65,7 +73,11 @@ struct k_spinlock {
 };
 
 struct k_mutex {
+#ifdef LF_FAKE_THREADS
+    pthread_mutex_t native;
+#else
     int unused;
+#endif
 };
 
 #define K_MUTEX_DEFINE(name) struct k_mutex name
@@ -126,13 +138,27 @@ extern uint64_t fake_now_ms;
 extern struct device fake_device;
 extern struct led_rgb fake_pixels[4];
 extern int fake_layer;
+extern int fake_strip_updates;
+extern int fake_connection_red_updates;
 
 static inline int atomic_get(const atomic_t *value) { return *value; }
 static inline void atomic_set(atomic_t *value, int updated) { *value = updated; }
 static inline k_spinlock_key_t k_spin_lock(struct k_spinlock *lock) { return 0; }
 static inline void k_spin_unlock(struct k_spinlock *lock, k_spinlock_key_t key) {}
-static inline int k_mutex_lock(struct k_mutex *mutex, int timeout) { return 0; }
-static inline int k_mutex_unlock(struct k_mutex *mutex) { return 0; }
+static inline int k_mutex_lock(struct k_mutex *mutex, int timeout) {
+#ifdef LF_FAKE_THREADS
+    return pthread_mutex_lock(&mutex->native);
+#else
+    return 0;
+#endif
+}
+static inline int k_mutex_unlock(struct k_mutex *mutex) {
+#ifdef LF_FAKE_THREADS
+    return pthread_mutex_unlock(&mutex->native);
+#else
+    return 0;
+#endif
+}
 static inline uint64_t k_uptime_get(void) { return fake_now_ms; }
 static inline bool device_is_ready(const struct device *device) { return device->ready; }
 static inline int zmk_keymap_highest_layer_active(void) { return fake_layer; }
@@ -169,5 +195,11 @@ static inline int k_work_cancel_delayable(struct k_work_delayable *work) {
 static inline int led_strip_update_rgb(const struct device *device, struct led_rgb *pixels,
                                        size_t count) {
     memcpy(fake_pixels, pixels, count * sizeof(*pixels));
+    fake_strip_updates++;
+    if (count >= 3 && pixels[0].r && !pixels[0].g && !pixels[0].b &&
+        pixels[1].r && !pixels[1].g && !pixels[1].b &&
+        !pixels[2].r && !pixels[2].g && !pixels[2].b) {
+        fake_connection_red_updates++;
+    }
     return 0;
 }

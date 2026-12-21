@@ -8,7 +8,7 @@
 
     mock_kscan: kscan_1 {
         compatible = "zmk,kscan-mock";
-        columns = <1>;
+        columns = <2>;
         rows = <1>;
         events = <>;
     };

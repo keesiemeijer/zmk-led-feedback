@@ -14,7 +14,6 @@ By default, it only displays the layer briefly after a layer change.
 | `CONFIG_ZMK_LED_FEEDBACK_LAYER_ALWAYS_ON`                  | `n`               | Keep showing the active layer continuously.                                                                       |
 | `CONFIG_ZMK_LED_FEEDBACK_LAYER_ALWAYS_ON_LAYERS`           | `""`              | Comma-separated layer numbers (for example `"2,7"`) to keep showing even when `LAYER_ALWAYS_ON` is off.           |
 | `CONFIG_ZMK_LED_FEEDBACK_LAYER_DURATION_MS`                | `1000`            | How long to show the layer after a layer change. Valid values are `1-3600000` ms (up to one hour).                |
-| `CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES` | `0`               | Turn off continuous layer indication after inactivity. `0` disables the timeout; valid values are `0-60` minutes. |
 
 ## Keycodes
 
@@ -26,6 +25,11 @@ There are two keycodes to briefly display the current layer and to toggle the co
 | `LF_LAYER_TOG` | Toggle continuous layer indication |
 
 Find more information about keycodes in the [keycodes documentation](keycodes.md)
+
+Transient layer changes take priority over warnings. An interrupted battery-warning phase resumes
+for its full duration; a still-applicable connection warning restarts with a red phase. During
+warnings, `LF_LAYER` requests are discarded and continuous layer feedback is suppressed, but
+`LF_LAYER_TOG` still changes its setting.
 
 ## Continuous layer indication
 
@@ -43,18 +47,18 @@ CONFIG_ZMK_LED_FEEDBACK_LAYER_ALWAYS_ON_LAYERS="2,7"
 
 You can also toggle continuous layer indication on and off with the `LF_LAYER_TOG` keycode. See [keycodes](#keycodes).
 
-### Inactivity timer
+### Sleep timer
 
-The inactivity timer `CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES` starts after the [20-second boot warning window](../README.md#warning-behavior). Only continuous layer indication is turned off if the timeout expires. Any key press, including modifier-only presses, resets the timer.
-
-Set it in your zmk-config [`.conf`](dongle-setup.md#dongle-configuration-file) file for the dongle.
+The module-wide sleep timer stops all LED feedback after inactivity, including continuous layer
+indication. A key press wakes feedback and resets the timer. The default is one minute; `0`
+disables sleep, and values from `1` to `60` set the timeout in minutes.
 
 ```ini
 # Set continuous layer indication on.
 CONFIG_ZMK_LED_FEEDBACK_LAYER_ALWAYS_ON=y
 
-# Turn continuous layer indication off after 2 minutes of inactivity.
-CONFIG_ZMK_LED_FEEDBACK_LAYER_INACTIVITY_TIMEOUT_MINUTES=2
+# Stop LED feedback after 2 minutes of inactivity.
+CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES=2
 ```
 
 ## Layer colors

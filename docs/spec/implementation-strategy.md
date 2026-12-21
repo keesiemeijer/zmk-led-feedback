@@ -2,7 +2,9 @@
 
 ## Purpose
 
-Implement [the specification](spec.md) in stages. The specification is the source of truth for behavior; this document describes the order of work and the checks between stages. Backward compatibility is not required.
+This historical strategy describes the earlier boot-window implementation, which has since been
+superseded by the sleep-timer rewrite. The current [specification](spec.md) is the source of truth;
+the [rewrite strategy](sleep-timer-implementation-strategy.md) records the subsequent work.
 
 Rewrite warning arbitration and scheduling within the existing module. Reuse suitable rendering, ZMK integration, behaviors, and configuration validation, but remove obsolete warning paths rather than running old and new implementations side by side. If the warning code cannot be separated cleanly from retained feedback, stop and reassess a full rewrite before expanding scope.
 
@@ -166,7 +168,7 @@ docker run --rm --entrypoint sh \
 
 ### Approved connection-cutoff revision
 
-- The authoritative [specification](spec.md) now limits connection warnings to complete red phases whose interval fits before the 20-second deadline. The final fit check uses monotonic time immediately before output; a queued phase that fails the check does not preempt battery feedback. Deadline handling closes warning state logically, with physical clearing subject to normal scheduler latency.
+- The then-current specification limited connection warnings to complete red phases whose interval fit before the 20-second deadline. The final fit check used monotonic time immediately before output; a queued phase that failed the check did not preempt battery feedback. Deadline handling closed warning state logically, with physical clearing subject to normal scheduler latency. These rules were superseded by the sleep-timer rewrite.
 - The warning state/runtime suite now passes 39 cases, including exact-fit phases, insufficient remaining time, delayed render suppression, and preservation of active battery output when a connection phase is suppressed.
 - The hardware plan now reflects the cutoff rule. Test 2/3 observations made with the previous firmware behavior are historical and must be repeated with firmware built from this revision.
 - After this change, all seven firmware profiles built against ZMK v0.3 with effective settings verified. The real-ZMK validation script passed 43 scenarios, the host config suite passed 50 tests, and all 39 state/runtime tests passed both normally and under address/undefined-behavior sanitizers. The revised images still need to be flashed and the affected hardware checks repeated.
@@ -184,7 +186,7 @@ Use the complete configurations and step-by-step procedures in [the hardware tes
 
 ## Completion criteria
 
-- All acceptance cases in the [specification](spec.md#acceptance-tests) are covered by an appropriate automated test, firmware build, or explicitly recorded hardware check.
+- All acceptance cases in the then-current specification are covered by an appropriate automated test, firmware build, or explicitly recorded hardware check.
 - Old warning code and removed options are gone; retained module features and user controls work under the new arbitration rules.
 - Host tests and the representative ZMK firmware matrix pass, with no unrelated regressions introduced.
 - Hardware timing and visual checks are completed, or the remaining limitations and exact follow-up are documented.

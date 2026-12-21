@@ -8,21 +8,21 @@ The central (dongle) assigns each peripheral a pairing slot when it first pairs.
 
 The central remembers the peripheral pairings and their slot numbers across normal firmware updates and disconnects.
 
-- [Connection feedback](connection-feedback.md) uses pairing slot numbers to identify a missing peripheral
-- [Battery feedback](battery-feedback.md) uses pairing slot numbers to select which peripheral's battery status to display.
+- [Connection feedback](connection-feedback.md) uses device numbers to identify a missing peripheral.
+- [Battery feedback](battery-feedback.md) uses device numbers to select which peripheral's battery status to display.
 
 For more information, see the [flashing and pairing guide](flashing-and-pairing.md).
 
 ## Required peripherals
 
-Required peripherals trigger both connection and battery warnings. All paired peripherals are required by default. Use the shared `CONFIG_ZMK_LED_FEEDBACK_REQUIRED_PERIPHERALS` option to set the number of specific peripherals as required. Use this option in your zmk-config [`.conf`](dongle-setup.md#dongle-configuration-file) file for the dongle.
+Required peripherals trigger both connection and battery warnings. All configured peripheral slots are required by default, including slots not yet paired. Use the shared `CONFIG_ZMK_LED_FEEDBACK_REQUIRED_PERIPHERALS` option to set the number of specific peripherals as required. Use this option in your zmk-config [`.conf`](dongle-setup.md#dongle-configuration-file) file for the dongle.
 
 | Value | Result                                         |
 | ----- | ---------------------------------------------- |
-| `-1`  | Default. All paired peripherals are required   |
+| `-1`  | Default. All configured slots are required     |
 | `0`   | No peripherals are required for either warning |
-| `1`   | first paired device is required                |
-| `N`   | N devices paired to the dongle are required    |
+| `1`   | Device number 1 is required                   |
+| `N`   | Device numbers 1 through N are required        |
 
 The required count cannot exceed the number of [pairing slots](#device-numbers-and-pairing-slots).
 
@@ -54,7 +54,9 @@ the second value (`1`) maps the second slot (the left half) to device number 1.
 ## Identifying a device number
 
 To find a peripheral's [device number](#device-numbers-and-pairing-slots), keep the other
-peripherals connected and power off the one you want to identify during the [boot warning window](../README.md#warning-behavior). If connection warnings are enabled and the device is required, the connection warning blinks red LEDs equal to its device number. For example, two blinking LEDs identify device 2.
+peripherals connected and power off the one you want to identify while feedback is awake. If
+connection warnings are enabled and the device is required, the connection warning blinks red
+LEDs equal to its device number. For example, two blinking LEDs identify device 2.
 
 This only works when the LED strip has at least one LED per configured peripheral. If the strip is
 shorter, [connection feedback](connection-feedback.md) uses a generic warning and doesn’t identify individual peripherals.

@@ -49,6 +49,10 @@ static uint32_t missing_slots(const struct lf_warning_state *state) {
     return missing;
 }
 
+static bool connection_needed(const struct lf_warning_state *state) {
+    return state->config.connection_enabled && missing_slots(state);
+}
+
 static struct lf_warning_output connection_output(const struct lf_warning_state *state,
                                                   bool red) {
     struct lf_warning_output output = {.type = LF_WARNING_OUTPUT_CONNECTION};
@@ -71,157 +75,138 @@ static struct lf_warning_output connection_output(const struct lf_warning_state 
     return output;
 }
 
-static void start_battery(struct lf_warning_state *state, uint64_t now_ms) {
-    state->battery_status = LF_WARNING_BATTERY_ACTIVE;
-    state->battery_started = true;
-    state->battery_phase = LF_WARNING_BATTERY_RED;
-    state->battery_blinks_completed = 0;
-    state->phase_deadline_ms = now_ms + state->config.blink_interval_ms;
-}
-
-static void finish_connection(struct lf_warning_state *state, uint64_t now_ms) {
-    state->connection_pending = false;
-    state->connection_active = false;
-    state->connection_red = false;
-    state->connection_phase_pending = false;
-    state->phase_deadline_ms = LF_WARNING_NO_DEADLINE;
-    if (state->display_enabled && state->battery_status == LF_WARNING_BATTERY_PENDING) {
-        start_battery(state, now_ms);
+static void reconcile(struct lf_warning_state *state, uint64_t now_ms) {
+    bool missing = connection_needed(state);
+    if (!state->display_enabled || missing) {
+        state->clear_deadline_ms = LF_WARNING_NO_DEADLINE;
+        state->clear_ready = false;
+    } else if (state->battery_status == LF_WARNING_BATTERY_PENDING &&
+               !state->clear_ready && state->clear_deadline_ms == LF_WARNING_NO_DEADLINE) {
+        state->clear_deadline_ms = now_ms + LF_WARNING_CONNECTION_CLEAR_MS;
     }
-}
 
-static void queue_connection(struct lf_warning_state *state) {
-    if (!state->connection_active) {
+    if (!state->display_enabled || !missing || state->layer_active ||
+        state->battery_status == LF_WARNING_BATTERY_ACTIVE) {
+        if (state->connection_active) {
+            state->phase_deadline_ms = LF_WARNING_NO_DEADLINE;
+        }
+        state->connection_active = false;
+        state->connection_pending = false;
+    } else if (!state->connection_active) {
         state->connection_pending = true;
     }
 }
 
-static void reconcile_boot(struct lf_warning_state *state, uint64_t now_ms) {
-    if (state->boot_closed || !state->display_enabled) {
+static void advance_phase(struct lf_warning_state *state, uint64_t now_ms) {
+    if (now_ms < state->phase_deadline_ms || state->layer_active) {
         return;
     }
 
-    bool connection_needed = state->config.connection_enabled && missing_slots(state);
-    if (connection_needed) {
-        queue_connection(state);
-    } else if (!connection_needed && state->connection_active) {
-        finish_connection(state, now_ms);
-    } else {
-        state->connection_pending = false;
-    }
-    if (!connection_needed && !state->connection_active &&
-        state->battery_status == LF_WARNING_BATTERY_PENDING) {
-        start_battery(state, now_ms);
+    state->phase_deadline_ms = LF_WARNING_NO_DEADLINE;
+    if (state->connection_active) {
+        if (state->connection_red) {
+            state->connection_red = false;
+            state->phase_deadline_ms = now_ms + state->config.blink_interval_ms;
+        } else {
+            state->connection_pending = true;
+        }
+    } else if (state->battery_status == LF_WARNING_BATTERY_ACTIVE) {
+        if (state->battery_phase == LF_WARNING_BATTERY_RED) {
+            state->battery_phase = LF_WARNING_BATTERY_YELLOW;
+        } else if (state->battery_phase == LF_WARNING_BATTERY_YELLOW) {
+            state->battery_blinks_completed++;
+            if (state->battery_blinks_completed >= state->config.battery_blinks) {
+                state->battery_status = LF_WARNING_BATTERY_DONE;
+                reconcile(state, now_ms);
+                return;
+            }
+            state->battery_phase = LF_WARNING_BATTERY_PAUSE;
+        } else {
+            state->battery_phase = LF_WARNING_BATTERY_RED;
+        }
+        state->battery_phase_pending = true;
     }
 }
 
 bool lf_warning_init(struct lf_warning_state *state, const struct lf_warning_config *config,
                      uint64_t now_ms) {
     memset(state, 0, sizeof(*state));
-    state->boot_closed = true;
     state->phase_deadline_ms = LF_WARNING_NO_DEADLINE;
+    state->clear_deadline_ms = LF_WARNING_NO_DEADLINE;
+    state->sleep_deadline_ms = LF_WARNING_NO_DEADLINE;
     if (!valid_config(config)) {
         return false;
     }
 
     state->config = *config;
-    state->boot_deadline_ms = now_ms + LF_WARNING_BOOT_MS;
-    state->boot_closed = false;
     state->display_enabled = true;
-    reconcile_boot(state, now_ms);
+    state->battery_status = config->battery_threshold ? LF_WARNING_BATTERY_PENDING
+                                                       : LF_WARNING_BATTERY_DONE;
+    reconcile(state, now_ms);
     return true;
 }
 
 void lf_warning_advance(struct lf_warning_state *state, uint64_t now_ms) {
-    if (!state->boot_closed && now_ms >= state->boot_deadline_ms) {
-        state->boot_closed = true;
-        state->connection_pending = false;
-        if (!state->display_enabled && state->battery_status == LF_WARNING_BATTERY_PENDING) {
-            state->battery_status = LF_WARNING_BATTERY_DONE;
-        }
-        if (state->connection_active) {
-            finish_connection(state, now_ms);
-        } else if (state->display_enabled &&
-                   state->battery_status == LF_WARNING_BATTERY_PENDING) {
-            start_battery(state, now_ms);
-        }
+    advance_phase(state, now_ms);
+    if (state->clear_deadline_ms != LF_WARNING_NO_DEADLINE &&
+        now_ms >= state->clear_deadline_ms) {
+        state->clear_deadline_ms = LF_WARNING_NO_DEADLINE;
+        state->clear_ready = true;
     }
-
-    if (now_ms < state->phase_deadline_ms) {
+    if (!state->display_enabled || state->layer_active || !state->clear_ready ||
+        state->battery_status != LF_WARNING_BATTERY_PENDING ||
+        now_ms >= state->sleep_deadline_ms) {
         return;
     }
 
-    if (state->connection_active) {
-        if (state->connection_red) {
-            state->connection_red = false;
-            state->phase_deadline_ms = now_ms + state->config.blink_interval_ms;
-        } else {
-            state->connection_phase_pending = true;
-            state->phase_deadline_ms = LF_WARNING_NO_DEADLINE;
-        }
-    } else if (state->battery_status == LF_WARNING_BATTERY_ACTIVE) {
-        if (state->battery_phase == LF_WARNING_BATTERY_RED) {
-            state->battery_phase = LF_WARNING_BATTERY_YELLOW;
-            state->phase_deadline_ms = now_ms + state->config.blink_interval_ms;
-        } else if (state->battery_phase == LF_WARNING_BATTERY_YELLOW) {
-            state->battery_blinks_completed++;
-            if (state->battery_blinks_completed >= state->config.battery_blinks) {
-                state->battery_status = LF_WARNING_BATTERY_DONE;
-                state->phase_deadline_ms = LF_WARNING_NO_DEADLINE;
-            } else {
-                state->battery_phase = LF_WARNING_BATTERY_PAUSE;
-                state->phase_deadline_ms = now_ms + LF_WARNING_BATTERY_PAUSE_MS;
-            }
-        } else {
+    state->clear_ready = false;
+    state->battery_status = LF_WARNING_BATTERY_DONE;
+    for (uint8_t slot = 0; slot < state->config.peripheral_count; slot++) {
+        uint8_t level = state->battery_levels[slot];
+        if (slot_required(state, slot) && level > 0 && level < state->config.battery_threshold) {
+            state->battery_status = LF_WARNING_BATTERY_ACTIVE;
             state->battery_phase = LF_WARNING_BATTERY_RED;
-            state->phase_deadline_ms = now_ms + state->config.blink_interval_ms;
+            state->battery_blinks_completed = 0;
+            state->battery_phase_pending = true;
+            break;
         }
     }
+    reconcile(state, now_ms);
 }
 
 bool lf_warning_render_connection_phase(struct lf_warning_state *state, uint64_t phase_start_ms) {
     lf_warning_advance(state, phase_start_ms);
-
-    bool phase_pending = state->connection_pending ||
-                         (state->connection_active && state->connection_phase_pending);
-    if (!phase_pending) {
+    if (!state->display_enabled || state->layer_active || !connection_needed(state) ||
+        state->battery_status == LF_WARNING_BATTERY_ACTIVE ||
+        phase_start_ms >= state->sleep_deadline_ms ||
+        !state->connection_pending) {
         return false;
     }
 
-    bool fits_before_deadline =
-        !state->boot_closed && phase_start_ms <= state->boot_deadline_ms &&
-        state->config.blink_interval_ms <= state->boot_deadline_ms - phase_start_ms;
-    if (!state->display_enabled || !fits_before_deadline || !missing_slots(state)) {
-        if (state->connection_active) {
-            finish_connection(state, phase_start_ms);
-        } else {
-            state->connection_pending = false;
-            if (state->display_enabled &&
-                state->battery_status == LF_WARNING_BATTERY_PENDING) {
-                start_battery(state, phase_start_ms);
-            }
-        }
-        return false;
-    }
-
-    if (!state->connection_active && state->battery_status == LF_WARNING_BATTERY_ACTIVE) {
-        state->battery_status = LF_WARNING_BATTERY_PENDING;
-    }
     state->connection_pending = false;
     state->connection_active = true;
     state->connection_red = true;
-    state->connection_phase_pending = false;
     state->phase_deadline_ms = phase_start_ms + state->config.blink_interval_ms;
     return true;
 }
 
+void lf_warning_render_battery_phase(struct lf_warning_state *state, uint64_t phase_start_ms) {
+    if (!state->display_enabled || state->layer_active ||
+        state->battery_status != LF_WARNING_BATTERY_ACTIVE || !state->battery_phase_pending) {
+        return;
+    }
+    state->battery_phase_pending = false;
+    state->phase_deadline_ms =
+        phase_start_ms + (state->battery_phase == LF_WARNING_BATTERY_PAUSE
+                              ? LF_WARNING_BATTERY_PAUSE_MS
+                              : state->config.blink_interval_ms);
+}
+
 void lf_warning_connection_event(struct lf_warning_state *state, uint64_t now_ms, uint8_t slot,
                                  bool connected) {
-    lf_warning_advance(state, now_ms);
     if (slot >= state->config.peripheral_count || slot >= LF_WARNING_MAX_PERIPHERALS) {
         return;
     }
-
     uint32_t bit = UINT32_C(1) << slot;
     if (connected) {
         state->connected_slots |= bit;
@@ -229,82 +214,90 @@ void lf_warning_connection_event(struct lf_warning_state *state, uint64_t now_ms
         state->connected_slots &= ~bit;
         state->battery_levels[slot] = 0;
     }
-    reconcile_boot(state, now_ms);
+    reconcile(state, now_ms);
 }
 
 void lf_warning_battery_event(struct lf_warning_state *state, uint64_t now_ms, uint8_t slot,
                               uint8_t level) {
-    lf_warning_advance(state, now_ms);
     if (slot >= state->config.peripheral_count || slot >= LF_WARNING_MAX_PERIPHERALS) {
         return;
     }
-
     state->battery_levels[slot] = level;
-    if (!state->boot_closed && slot_required(state, slot) && level > 0 &&
-        level < state->config.battery_threshold &&
-        state->battery_status == LF_WARNING_BATTERY_NONE) {
-        state->battery_status = LF_WARNING_BATTERY_PENDING;
-    }
-    reconcile_boot(state, now_ms);
+    (void)now_ms;
 }
 
 void lf_warning_set_display(struct lf_warning_state *state, uint64_t now_ms, bool enabled) {
-    lf_warning_advance(state, now_ms);
     if (state->display_enabled == enabled) {
         return;
     }
-
     state->display_enabled = enabled;
     if (!enabled) {
-        state->connection_pending = false;
-        state->connection_active = false;
-        state->connection_red = false;
-        state->connection_phase_pending = false;
-        state->phase_deadline_ms = LF_WARNING_NO_DEADLINE;
-        if (state->battery_started && (state->battery_status == LF_WARNING_BATTERY_ACTIVE ||
-                                       state->battery_status == LF_WARNING_BATTERY_PENDING)) {
-            state->battery_status = LF_WARNING_BATTERY_DONE;
-        } else if (state->boot_closed && state->battery_status == LF_WARNING_BATTERY_PENDING) {
+        if (state->battery_status == LF_WARNING_BATTERY_ACTIVE) {
             state->battery_status = LF_WARNING_BATTERY_DONE;
         }
-    } else {
-        reconcile_boot(state, now_ms);
+        state->battery_phase_pending = false;
+        state->phase_deadline_ms = LF_WARNING_NO_DEADLINE;
     }
+    reconcile(state, now_ms);
+}
+
+void lf_warning_set_layer(struct lf_warning_state *state, uint64_t now_ms, bool active) {
+    if (state->layer_active == active) {
+        return;
+    }
+    if (active) {
+        advance_phase(state, now_ms);
+        state->layer_active = true;
+        if (state->battery_status == LF_WARNING_BATTERY_ACTIVE) {
+            state->battery_phase_pending = true;
+            state->phase_deadline_ms = LF_WARNING_NO_DEADLINE;
+        }
+    } else {
+        state->layer_active = false;
+    }
+    reconcile(state, now_ms);
+    lf_warning_advance(state, now_ms);
+}
+
+void lf_warning_set_sleep_deadline(struct lf_warning_state *state, uint64_t deadline_ms) {
+    state->sleep_deadline_ms = deadline_ms;
 }
 
 uint64_t lf_warning_next_deadline(const struct lf_warning_state *state) {
-    if (!state->boot_closed && state->boot_deadline_ms < state->phase_deadline_ms) {
-        return state->boot_deadline_ms;
-    }
-    return state->phase_deadline_ms;
+    return state->clear_deadline_ms < state->phase_deadline_ms ? state->clear_deadline_ms
+                                                              : state->phase_deadline_ms;
+}
+
+bool lf_warning_is_active(const struct lf_warning_state *state) {
+    return state->display_enabled &&
+           (connection_needed(state) || state->battery_status == LF_WARNING_BATTERY_ACTIVE);
 }
 
 struct lf_warning_output lf_warning_get_connection_candidate(const struct lf_warning_state *state) {
     struct lf_warning_output output = {0};
-    if (!state->display_enabled || state->boot_closed ||
-        !(state->connection_pending ||
-          (state->connection_active && state->connection_phase_pending)) ||
-        !missing_slots(state)) {
-        return output;
+    if (state->display_enabled && !state->layer_active && connection_needed(state) &&
+        state->battery_status != LF_WARNING_BATTERY_ACTIVE &&
+        state->connection_pending) {
+        return connection_output(state, true);
     }
-    return connection_output(state, true);
+    return output;
 }
 
 struct lf_warning_output lf_warning_get_output(const struct lf_warning_state *state) {
     struct lf_warning_output output = {0};
-    if (!state->display_enabled) {
+    if (!state->display_enabled || state->layer_active) {
         return output;
     }
 
-    if (state->connection_active) {
-        return connection_output(state, state->connection_red);
-    } else if (state->battery_status == LF_WARNING_BATTERY_ACTIVE) {
+    if (state->battery_status == LF_WARNING_BATTERY_ACTIVE) {
         output.type = LF_WARNING_OUTPUT_BATTERY;
         if (state->battery_phase != LF_WARNING_BATTERY_PAUSE) {
             output.led_count = state->config.strip_length < 4 ? state->config.strip_length : 4;
             output.color = state->battery_phase == LF_WARNING_BATTERY_RED ? LF_WARNING_RED
                                                                           : LF_WARNING_YELLOW;
         }
+    } else if (state->connection_active) {
+        return connection_output(state, state->connection_red);
     }
     return output;
 }

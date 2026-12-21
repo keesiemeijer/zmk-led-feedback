@@ -1,0 +1,5 @@
+name: led-feedback-native-test
+build:
+  cmake: .
+  settings:
+    dts_root: .
