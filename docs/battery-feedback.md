@@ -69,15 +69,7 @@ for strips with 1 to 10 LEDs.
 
 ## Low-battery warnings
 
-After the enabled connection-warning condition has been clear for one second, the module checks
-the latest available readings once. If a required peripheral is low, it shows the full warning.
-Readings that are unavailable or zero at that check do not trigger a later retry. See
-[warning behavior](../README.md#warning-behavior).
-
-If connection warnings are disabled or no peripherals are required, the condition is clear from
-initialization. A renewed connection warning restarts the one-second wait. Sleep or display off
-before the check cancels the wait; a fresh interval starts when feedback can be shown again.
-The interval continues during a transient layer indication, but the check waits until it ends.
+A low battery warning is only shown once, right after the dongle is initialized (turned on), and all connection warnings have been resolved.
 
 Set a battery warning threshold in the zmk-config [`.conf`](dongle-setup.md#dongle-configuration-file) file for the dongle. Use `0` for no warnings or a value between `2` and `100` for the warning threshold.
 
@@ -90,13 +82,8 @@ CONFIG_ZMK_LED_FEEDBACK_BATTERY_WARNING_LEVEL=15
 
 The warning blinks red then yellow. At most four LEDs blink, regardless of strip length. The warnings don’t display the device number (as connection warnings do). Press the [battery feedback keys](#keycodes) for each device to find which one needs charging.
 
-A new [connection warning](connection-feedback.md#connection-warnings) waits until a started
-battery warning finishes. A transient layer change can interrupt it; the interrupted phase then
-resumes for its full duration.
-
-While a warning is active, on-demand layer and battery displays are suppressed. Turning the display
+While a warning is active, on-demand battery displays are suppressed. Turning the display
 off cancels a started battery warning. See [display-off behavior](display.md#display-off).
-If the inactivity timer expires during the warning, it finishes before feedback sleeps.
 
 ### Required peripherals
 
