@@ -1,23 +1,20 @@
 # Connection feedback
 
-The warning blinks red LEDs while a required peripheral is missing, after power-on or a later
-disconnect. Warnings are subject to sleep and display off. See
-[warning behavior](../README.md#warning-behavior). Connection warnings are disabled by default.
+A missing connection warning blinks red LEDs while a required peripheral is missing. Connection warnings are subject to sleep and display off. See
+[warning behavior](../README.md#warning-behavior).
+
+Connection warnings are disabled by default.
 
 ## Configuration
 
 | Option                                         | Default | Description                                                                                |
 | ---------------------------------------------- | ------- | ------------------------------------------------------------------------------------------ |
-| `CONFIG_ZMK_LED_FEEDBACK_CONNECTION`           | `n`     | Enable connection warnings.                                                               |
+| `CONFIG_ZMK_LED_FEEDBACK_CONNECTION`           | `n`     | Enable connection warnings.                                                                |
 | `CONFIG_ZMK_LED_FEEDBACK_REQUIRED_PERIPHERALS` | `-1`    | Shared warning filter: `-1` means all, `0` none, or `1..N` mapped device numbers required. |
 
-A started low-battery warning finishes before a new connection warning. A transient layer change
-temporarily takes priority over either warning. On-demand battery and layer requests are suppressed
-during warnings. Turning the display off hides the connection warning output. See
-[display-off behavior](display.md#display-off).
+Turning the display off hides a connection warning. See [display-off behavior](display.md#display-off).
 
-After a layer indication ends, a still-applicable connection warning restarts with a red phase.
-Connection changes do not wake sleeping feedback; a key press wakes it and shows the current
+New connection warnings do not wake sleeping feedback. A key press does wake it and shows the current
 connection state if the display is on.
 
 ## Connection Warnings
