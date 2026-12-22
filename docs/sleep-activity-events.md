@@ -66,7 +66,7 @@ keypress resets the deadline.
   real event manager, combo and hold-tap behaviors, the activity listener, and a test LED
   strip. Its checks exercise captured combo and hold-tap events, normal resulting keycodes,
   sleep and wake, a momentary layer key, and a modifier-only key. Warnings are disabled in
-  this fixture.
+  this fixture. The firmware CI workflow runs this simulation.
 - The real-ZMK [`validate_config.sh`](../tests/firmware-build/validate_config.sh) builds a
   fixture with layer feedback disabled and checks the linked subscriber addresses: the
   activity listener must precede both combo and hold-tap subscribers. This verifies the order

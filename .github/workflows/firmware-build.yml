@@ -55,3 +55,34 @@ jobs:
                   ZMK_CONFIG_DIR: ${{ runner.temp }}/zmk-workspace/config
                   VALIDATION_BUILD_ROOT: ${{ runner.temp }}/led-feedback-config-validation
               run: sh "$GITHUB_WORKSPACE/tests/firmware-build/validate_config.sh"
+
+    native-sleep:
+        name: Native sleep simulation
+        runs-on: ubuntu-latest
+        container:
+            image: zmkfirmware/zmk-dev-arm:4.1-branch
+        steps:
+            - uses: actions/checkout@v7.0.1
+            - name: Prepare west workspace
+              run: |
+                  mkdir -p "$RUNNER_TEMP/zmk-workspace/config"
+                  cp -R "$GITHUB_WORKSPACE/tests/firmware-build/config/." "$RUNNER_TEMP/zmk-workspace/config/"
+            - name: Initialize west workspace
+              working-directory: ${{ runner.temp }}/zmk-workspace
+              run: |
+                  west init -l config
+                  west update --fetch-opt=--filter=tree:0
+                  west zephyr-export
+            - name: Run native sleep simulation
+              env:
+                  ZMK_WORKSPACE: ${{ runner.temp }}/zmk-workspace
+                  MODULE_SOURCE_DIR: ${{ github.workspace }}
+                  VALIDATION_BUILD_ROOT: ${{ runner.temp }}/led-feedback-native-sleep
+              run: sh "$GITHUB_WORKSPACE/tests/native-sleep/validate.sh"
+            - name: Show simulation log on failure
+              if: failure()
+              run: |
+                  log="$RUNNER_TEMP/led-feedback-native-sleep/native-sleep.log"
+                  if [ -f "$log" ]; then
+                      cat "$log"
+                  fi
