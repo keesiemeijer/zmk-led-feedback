@@ -39,6 +39,15 @@ The separate module-wide sleep timer stops all LED feedback after one minute wit
 by default. Set `CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES` to `0` to disable sleep, or
 `1-60` for the timeout in minutes. The timer continues while the display is manually off.
 
-Only a key press resets the timer or wakes feedback. Waking does not turn a manually off display
-on, though the waking key's own action may do so. If sleep is due during a battery warning, the
-warning finishes first, including any interrupted phase; a key press resets the deadline.
+A key press normally resets the timer or wakes feedback. Waking does not turn a manually off
+display on, though the waking key's own action may do so. If sleep is due during a battery
+warning, the warning finishes first, including any interrupted phase; a key press resets the
+deadline.
+
+In some configurations, combos and hold-taps can cause a key press to be noticed late or not at
+all. Feedback may then wake late, not wake, or go to sleep sooner than expected. A key press may
+also be processed again later, causing feedback to stay on longer or wake after it has gone to
+sleep. When a later key press is detected, feedback wakes and the timer starts again.
+
+For how the timer handles combos, hold-taps, and layer changes, see
+[sleep activity events](sleep-activity-events.md).

@@ -111,10 +111,18 @@ an explicitly requested battery display.
 
 ## Inactivity sleep timer
 
-- Start the module-wide timer at initialization. Only key-downs reset it, including
-  layer-change and modifier-only keypresses. Releases, connection changes, battery reports,
-  programmatic layer changes, and scheduled LED work do not reset it. Layer changes alone do
-  not wake sleeping feedback.
+- Start the module-wide timer at initialization. Only delivered position key-down events reset
+  it, including layer-change and modifier-only keypresses. Release events themselves, connection changes,
+  battery reports, programmatic layer changes, and scheduled LED work do not reset it. Layer
+  changes alone do not wake sleeping feedback.
+- Subscribe to position events without consuming them. The listener must precede any subscriber
+  that captures key-downs to observe them immediately, but the module cannot guarantee the
+  linked subscriber order. A captured key-down may be delayed or never reach the listener,
+  leading to a delayed or missed wake or an early sleep. Every delivered key-down resets the
+  timer from its processing time, including a re-raised or replayed event with an equal or
+  older timestamp. Such a replay can extend the timeout, wake sleeping feedback, or cancel
+  pending sleep during a battery warning. It must not turn a manually off display on or cause
+  a completed one-time battery warning to repeat.
 - The timer continues while the display is manually off, and keypresses still reset it.
   Expiration while off does not turn the display on.
 - If the timer expires during a started battery warning, let the warning finish before sleeping.
@@ -151,7 +159,7 @@ an explicitly requested battery display.
 Use a controllable monotonic clock and simulated connection, battery, display, and layer events
 for deterministic state-machine tests. Verify LED output and pending or scheduled work. The
 [acceptance-scenario coverage](sleep-timer-implementation-strategy.md#acceptance-scenario-coverage)
-maps the following numbered scenarios to automated evidence; the
+maps the numbered scenarios to automated evidence. The
 [hardware test plan](hardware-tests.md#rewrite-hardware-results) records physical observations
 and limitations.
 
@@ -161,7 +169,7 @@ and limitations.
 4. If the check finds no low reading, a later low report does not produce a warning, including when a battery had not reported at the time of the check. Additional low reports do not produce a second warning after the same power-on.
 5. A layer change while either warning is visible takes priority. The layer state changes normally. If a battery warning is interrupted, its current phase resumes for its full duration after the layer indication, followed by the remaining phases. A keypress resets the inactivity timer; a release or programmatic change does not.
 6. Brightness keys change the setting and turn the display on during a warning. The warning uses the new brightness without being replaced by a preview or restarted. Turning the display off keeps all LEDs dark.
-7. With the timer enabled, no keypress for the configured interval turns off all feedback, including an otherwise continuing connection warning, except that an active battery warning finishes first. Connection and battery events alone do not keep the display awake.
+7. With the timer enabled, no delivered key-down for the configured interval turns off all feedback, including an otherwise continuing connection warning, except that an active battery warning finishes first. Connection and battery events alone do not keep the display awake.
 8. A keypress after sleep wakes feedback and starts a fresh inactivity interval. A layer-change keypress and a modifier-only keypress both count; a key release does not. A manually off display stays off unless the key's own action turns it on.
 9. A connection warning occurring or continuing during sleep does not wake feedback. After a keypress wakes it, a still-missing required peripheral can be warned about again; a resolved connection is not shown as missing.
 10. With connection warnings disabled, battery feedback and its warning remain independently usable. Optional peripherals do not trigger either warning, but remain available for on-demand battery display.
@@ -172,7 +180,7 @@ and limitations.
 15. If the inactivity timer expires during a battery warning, the warning finishes in full before the strip goes dark. If a keypress resets the timer first, the display stays awake until the new interval expires.
 16. The sleep timer starts at initialization, defaults to one minute, and is disabled by a timeout of zero. Accept whole-minute values from `0` through `60` and reject values outside that range.
 17. While the display is manually off, the timer continues and keypresses reset it without turning the display on. If it expires, the display remains off; a display-on keypress wakes feedback and starts a fresh interval.
-18. Layer changes caused by releases, delayed key behaviors, and programmatic actions interrupt active warnings while feedback can be displayed. A release or programmatic change does not reset the timer or wake sleeping feedback.
+18. Layer changes caused by releases, delayed key behaviors, and programmatic actions interrupt active warnings while feedback can be displayed. A release event or programmatic change itself does not reset the timer or wake sleeping feedback; a separately delivered replayed key-down may do so.
 19. If sleep or display off interrupts the wait before the battery check, a fresh one-second connection-clear interval begins after feedback wakes or the display turns on. Time spent asleep or manually off does not count toward the interval.
 20. Sleep cancels an active transient layer indication, brightness preview, or on-demand battery display. Waking does not replay the canceled display but may show feedback for the waking keypress.
 21. During either warning, `LF_LAYER` does not interrupt the warning or play later. `LF_LAYER_TOG` changes the continuous-layer setting without replacing the warning; the new setting applies when warnings finish.
@@ -183,6 +191,7 @@ and limitations.
 26. While a connection warning is hidden by a layer indication or a battery warning is paused for one, on-demand battery and `LF_LAYER` requests and brightness previews remain suppressed. A brightness key changes the setting without replacing the layer indication; the warning uses the new brightness when it resumes.
 27. If the timer expires while a battery warning is paused for a layer indication, let the indication finish and complete the warning before sleeping. A keypress in the meantime resets the timer and cancels the pending sleep.
 28. Continuous layer indication does not prevent the one-time battery check or a resulting battery warning.
+29. A re-raised or replayed key-down delivered to the activity listener resets the timer from its processing time, even if its timestamp is equal to or older than a previously delivered key-down. If feedback is asleep, it wakes without changing a manually off display. During a battery warning, it can cancel pending sleep; a completed one-time battery warning does not repeat. Key-up events still do not reset or wake the timer, and normal combo and hold-tap behavior remains available.
 
 Also verify initialization with early connection events; unavailable and zero battery readings;
 required counts and identity or non-identity mappings; independent warning configurations;
@@ -190,6 +199,13 @@ threshold, blink, and timeout bounds; invalid formats; brightness limits; config
 and runtime layer-hook count clamping. Run real-ZMK configuration validation and representative
 firmware builds. Physical observations and exact processed event times must not be inferred from
 builds or visual timing alone.
+
+## Follow-up
+
+- **TODO:** Investigate a module-managed post-link check of the actual firmware ELF. It should
+  report an error if the sleep activity subscriber follows an enabled combo or hold-tap
+  subscriber, while handling builds where sleep or either behavior is disabled. Verify that
+  the check works with ZMK v0.3 before relying on it; it is not implemented yet.
 
 ## Open questions
 

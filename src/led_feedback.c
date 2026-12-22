@@ -81,7 +81,6 @@ static atomic_t leds_enabled = ATOMIC_INIT(1);
 static atomic_t feedback_asleep = ATOMIC_INIT(0);
 static struct k_spinlock sleep_lock;
 static uint64_t sleep_deadline_ms;
-static int64_t last_activity_timestamp_ms = -1;
 static bool sleep_initialized;
 static void sleep_timeout_handler(struct k_work *work);
 #if LF_TRACK_WARNINGS
@@ -1134,16 +1133,9 @@ static void sleep_timeout_handler(struct k_work *work) {
     k_mutex_unlock(&strip_lock);
 }
 
-static void sleep_note_activity(int64_t timestamp_ms) {
+static void sleep_note_activity(void) {
     k_mutex_lock(&strip_lock, K_FOREVER);
     k_spinlock_key_t sleep_key = k_spin_lock(&sleep_lock);
-    // ZMK can re-raise captured combo events with their original timestamps.
-    if (timestamp_ms <= last_activity_timestamp_ms) {
-        k_spin_unlock(&sleep_lock, sleep_key);
-        k_mutex_unlock(&strip_lock);
-        return;
-    }
-    last_activity_timestamp_ms = timestamp_ms;
     bool was_asleep = feedback_sleeping();
 #if !LF_TRACK_WARNINGS && !IS_ENABLED(CONFIG_ZMK_LED_FEEDBACK_LAYER)
     (void)was_asleep;
@@ -1181,7 +1173,7 @@ static void sleep_note_activity(int64_t timestamp_ms) {
 static int position_listener(const zmk_event_t *eh) {
     const struct zmk_position_state_changed *event = as_zmk_position_state_changed(eh);
     if (event && event->state) {
-        sleep_note_activity(event->timestamp);
+        sleep_note_activity();
     }
     return ZMK_EV_EVENT_BUBBLE;
 }

@@ -84,8 +84,9 @@ Inspect the generated `.config` as well as the build result. If the image or dae
 ### Stage 1 results and limitations
 
 - Replaced the layer-only setting with the module-wide sleep timeout. The timer starts at
-  initialization, is independent of manual display off, and is reset by key-downs. Replayed
-  captured position events retain their original timestamps and do not reset or wake it again.
+  initialization, is independent of manual display off, and is reset by key-downs. At this
+  stage, replayed position events were filtered by timestamp; that filter was subsequently
+  removed as specified in the main specification.
 - The host suites pass 58 configuration tests and 49 warning-state/runtime tests, including
   disabled sleep, layer and warning features disabled, stale timeout work, sleep deferral,
   display-off cancellation, and replayed key events.
@@ -186,7 +187,7 @@ validation remain outstanding.
 
 ### Acceptance-scenario coverage
 
-The following maps the numbered scenarios in [the rewrite spec](sleep-timer.md#acceptance-scenarios)
+The following maps the numbered scenarios in [the main spec](spec.md#acceptance-tests)
 to CTest cases. `S` prefixes `warning_state_`, and `R` prefixes `warning_runtime_`. `Native` is
 the real-ZMK simulation in `tests/native-sleep/`; `Config` is the host and real-ZMK configuration
 validation; `Firmware` is the real-ZMK build matrix. Host event tests call the actual module
@@ -222,6 +223,7 @@ listeners with simulated events, work, and pixels; they do not prove physical ti
 | 26 | R `priority_and_restore`, `controls_during_battery_warning` |
 | 27 | R `sleep_waits_for_paused_battery`, `sleep_paused_warning_keypress_cancels_deferral` |
 | 28 | R `sleep_waits_for_battery_warning`, `warning_brightness_and_suppressed_requests` |
+| 29 | R `sleep_replayed_key`, `sleep_deferred_replayed_key`; Native combo and hold-tap behavior |
 
 Bluetooth warning events, actual release- or delayed-behavior layer changes *during* a warning,
 and physical LEDs and timing remain hardware checks. The native simulation exercises real ZMK

@@ -679,6 +679,40 @@ static int test_sleep_deferred_reset(void) {
     return 0;
 }
 
+static int test_sleep_deferred_replayed_key(void) {
+    CHECK(initialize_continuous_layer() == 0);
+    struct zmk_position_state_changed event = {.state = true, .timestamp = 0};
+    position_listener((const zmk_event_t *)&event);
+    report_battery(0, 10);
+    CHECK(run_until(1000) == 0);
+    sleep_deadline_ms = 1500;
+    lf_warning_set_sleep_deadline(&warning_state, 1500);
+    k_work_reschedule(&sleep_work, K_MSEC(500));
+    CHECK(run_until(1500) == 0);
+    CHECK(!feedback_sleeping());
+    CHECK(warning_state.battery_status == LF_WARNING_BATTERY_ACTIVE);
+    position_listener((const zmk_event_t *)&event);
+    CHECK(sleep_work.deadline == 61500);
+    CHECK(run_until(10000) == 0);
+    CHECK(warning_state.battery_status == LF_WARNING_BATTERY_DONE);
+    CHECK(!feedback_sleeping());
+    CHECK(pixels_match(0, 64, 0, 1));
+    position_listener((const zmk_event_t *)&event);
+    CHECK(sleep_work.deadline == 70000);
+    CHECK(run_until(12000) == 0);
+    CHECK(warning_state.battery_status == LF_WARNING_BATTERY_DONE);
+    CHECK(!warning_rendered);
+    CHECK(pixels_match(0, 64, 0, 1));
+    CHECK(run_until(70000) == 0);
+    CHECK(feedback_sleeping());
+    position_listener((const zmk_event_t *)&event);
+    CHECK(!feedback_sleeping());
+    CHECK(run_until(71000) == 0);
+    CHECK(warning_state.battery_status == LF_WARNING_BATTERY_DONE);
+    CHECK(!warning_rendered);
+    return 0;
+}
+
 static int test_sleep_deferred_display_off(void) {
     CHECK(initialize_continuous_layer() == 0);
     report_battery(0, 10);
@@ -913,22 +947,42 @@ static int test_sleep_reconnection_without_waking(void) {
     return 0;
 }
 
-static int test_sleep_ignores_replayed_key(void) {
+static int test_sleep_replayed_key(void) {
     CHECK(initialize_continuous_layer() == 0);
     fake_now_ms = 1000;
     report_key_state(true);
     fake_now_ms = 2000;
     struct zmk_position_state_changed replay = {.state = true, .timestamp = 1000};
     position_listener((const zmk_event_t *)&replay);
-    CHECK(sleep_work.deadline == 61000);
-    CHECK(run_until(61000) == 0);
+    CHECK(sleep_work.deadline == 62000);
+    fake_now_ms = 3000;
+    replay.timestamp = 999;
+    position_listener((const zmk_event_t *)&replay);
+    CHECK(sleep_work.deadline == 63000);
+    fake_now_ms = 4000;
+    replay.state = false;
+    position_listener((const zmk_event_t *)&replay);
+    CHECK(sleep_work.deadline == 63000);
+    CHECK(run_until(63000) == 0);
     CHECK(feedback_sleeping());
     position_listener((const zmk_event_t *)&replay);
     CHECK(feedback_sleeping());
-    CHECK(!sleep_work.pending);
-    report_key_state(true);
+    replay.state = true;
+    CHECK(position_listener((const zmk_event_t *)&replay) == ZMK_EV_EVENT_BUBBLE);
     CHECK(!feedback_sleeping());
-    CHECK(sleep_work.deadline == 121000);
+    CHECK(sleep_work.deadline == 123000);
+    CHECK(run_until(64000) == 0);
+    CHECK(warning_state.battery_status == LF_WARNING_BATTERY_DONE);
+    CHECK(!warning_rendered);
+
+    zmk_led_feedback_set_enabled(0);
+    CHECK(run_until(123000) == 0);
+    CHECK(feedback_sleeping());
+    position_listener((const zmk_event_t *)&replay);
+    CHECK(!feedback_sleeping());
+    CHECK(!atomic_get(&leds_enabled));
+    CHECK(sleep_work.deadline == 183000);
+    CHECK(pixels_match(0, 0, 0, 0));
     return 0;
 }
 #else
@@ -1087,6 +1141,7 @@ int main(int argc, char **argv) {
         {"sleep_inactivity_timeout", test_sleep_inactivity_timeout},
         {"sleep_waits_for_battery_warning", test_sleep_waits_for_battery_warning},
         {"sleep_deferred_reset", test_sleep_deferred_reset},
+        {"sleep_deferred_replayed_key", test_sleep_deferred_replayed_key},
         {"sleep_deferred_display_off", test_sleep_deferred_display_off},
         {"sleep_waits_for_paused_battery", test_sleep_waits_for_paused_battery},
         {"sleep_paused_warning_keypress_cancels_deferral", test_sleep_paused_warning_keypress_cancels_deferral},
@@ -1098,7 +1153,7 @@ int main(int argc, char **argv) {
         {"sleep_during_connection_warning", test_sleep_during_connection_warning},
         {"sleep_tracks_events_without_waking", test_sleep_tracks_events_without_waking},
         {"sleep_reconnection_without_waking", test_sleep_reconnection_without_waking},
-        {"sleep_ignores_replayed_key", test_sleep_ignores_replayed_key},
+        {"sleep_replayed_key", test_sleep_replayed_key},
 #else
         {"sleep_timeout_disabled", test_sleep_timeout_disabled},
 #endif
