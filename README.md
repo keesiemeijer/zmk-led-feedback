@@ -23,7 +23,8 @@ This module can also be used on regular (split) keyboards, but it only reports o
     - Shows the battery level of a peripheral (on request with a keycode).
     - Checks once after turning the dongle on, and warns if a required peripheral is low.
       -Use keycodes to check the battery status manually.
-- [Sleep timer](docs/display.md#inactivity-sleep) Set a module-wide sleep timer to stop all LED feedback after a period of inactivity.
+- [Sleep timer](docs/display.md#inactivity-sleep)
+    - Set a module-wide sleep timer to stop all LED feedback after a period of inactivity.
 - [Keycodes](docs/keycodes.md)
     - Change the features displayed on the dongle with keycodes.
 - [Connection](docs/flashing-and-pairing.md#connecting-the-dongle-to-your-computer)
@@ -37,7 +38,8 @@ Connection and low-battery warnings are independent opt-ins and both default to 
 - Battery warnings are only shown **once** after powering up the dongle.
     - After that you will have to inspect the battery status manually with [keycodes](docs/keycodes.md#led-feedback-battery-behavior)
 - Set a [Sleep timer](docs/display.md#inactivity-sleep) to hide ongoing warnings after a period of inactivity.
-- [Turning the display off](docs/display.md#display-off) hides connection warnings and cancels a
+    - New connection warnings don't wake up the dongle if it's asleep.
+- [Turning the display off](docs/display.md#display-off) (with a keycode) hides connection warnings and cancels a
   started battery warning.
 
 ## Compatibility
@@ -110,11 +112,7 @@ These options are shared between this module's feedback features. Use them in yo
 
 Brightness values must satisfy `minimum <= initial brightness <= maximum`. Invalid values fail the build instead of silently using the devault value.
 
-The sleep timer starts when the module initializes. A key press resets it or wakes feedback; a
-key release or a connection, battery, or layer event does not. Sleep is separate from
-[display off](docs/display.md#display-off), so waking does not turn on a manually disabled display.
-An active battery warning finishes before sleep unless a key press resets the timer.
-The timer also runs while the display is manually off.
+The sleep timer starts when the module initializes. A key press resets it or wakes feedback. Sleep is separate from [display off](docs/display.md#display-off), so waking does not turn on a manually disabled display.
 
 ##### Example
 
