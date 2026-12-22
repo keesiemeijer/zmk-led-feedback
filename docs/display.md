@@ -32,7 +32,7 @@ warning they do not replace the warning with the brightness preview. They show t
 
 ## Inactivity sleep
 
-The module's default sleep timer stops all LED feedback after one minute without a key press.
+The module's default sleep timer stops all LED feedback after one minute without a key press. Connection warnings that happen when the dongle sleeps does not wake it up again.
 
 Set `CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES` to `0` to disable the sleep timer, or
 `1-60` for the timeout in minutes. Use this option in the zmk-config [`.conf`](dongle-setup.md#dongle-configuration-file) file for the dongle.
