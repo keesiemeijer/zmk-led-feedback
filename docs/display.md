@@ -17,7 +17,7 @@ See the [keycodes documentation](keycodes.md) for all available bindings.
 
 ## Display off
 
-When the display is off, layer feedback and battery status are suppressed. Consequently, `LF_LAYER`, `LF_LAYER_TOG`, `&led_bat N`, and standard ZMK [layer keycodes](https://zmk.dev/docs/keymaps/behaviors#layer-navigation-behaviors) do not update the display. See the [keycode documentation](keycodes.md) for details.
+When the display is turned off, layer feedback and battery status are suppressed. Consequently, `LF_LAYER`, `LF_LAYER_TOG`, `&led_bat N`, and standard ZMK [layer keycodes](https://zmk.dev/docs/keymaps/behaviors#layer-navigation-behaviors) do not update the display. See the [keycode documentation](keycodes.md) for details.
 `LF_LAYER_TOG` still changes the continuous-layer setting while the display is off.
 
 ### Warnings while the display is off
@@ -32,7 +32,7 @@ warning they do not replace the warning with the brightness preview. They show t
 
 ## Inactivity sleep
 
-The module's default sleep timer stops all LED feedback after one minute without a key press. Connection warnings that happen when the dongle sleeps does not wake it up again.
+The module's default sleep timer stops all LED feedback after one minute without a key press. [Connection warnings](connection-feedback.md#connection-warnings) that happen when the dongle sleeps does not wake it up again.
 
 Set `CONFIG_ZMK_LED_FEEDBACK_SLEEP_TIMEOUT_MINUTES` to `0` to disable the sleep timer, or
 `1-60` for the timeout in minutes. Use this option in the zmk-config [`.conf`](dongle-setup.md#dongle-configuration-file) file for the dongle.
